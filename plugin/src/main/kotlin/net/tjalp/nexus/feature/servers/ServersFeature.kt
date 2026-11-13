@@ -120,7 +120,18 @@ class ServersFeature : Feature(SERVERS), Listener {
         val currentRedis = NexusPlugin.redis
         if (currentRedis != null) {
             watchRedisConnection(currentRedis)
-            scheduler.launch { goOnline(currentRedis) }
+            initialConnectJob = scheduler.launch {
+                if (currentRedis.isReachable()) {
+                    goOnline(currentRedis)
+                } else {
+                    NexusPlugin.logger.warning(
+                        "[Servers] Redis is unavailable at startup – network state: DEGRADED. " +
+                                "Retrying every ${config.redisReconnectIntervalSeconds}s."
+                    )
+                    NexusPlugin.redis = null
+                    initialConnectLoop(config.redisReconnectIntervalSeconds)
+                }
+            }
         } else {
             NexusPlugin.logger.info(
                 "[Servers] Redis unavailable at startup – network state: DEGRADED. " +
@@ -367,6 +378,11 @@ class ServersFeature : Feature(SERVERS), Listener {
                     password = conf.password
                 )
             } catch (_: Exception) {
+                delay(reconnectIntervalSeconds.seconds)
+                continue
+            }
+
+            if (!redis.isReachable()) {
                 delay(reconnectIntervalSeconds.seconds)
                 continue
             }

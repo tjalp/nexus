@@ -112,7 +112,10 @@ class PunishmentsFeature : Feature(PUNISHMENTS) {
         return punishment
     }
 
-    suspend fun withdraw(caseId: String) = suspendTransaction(NexusPlugin.database) {
+    suspend fun withdraw(caseId: String) {
+        val database = NexusPlugin.database ?: return
+        try {
+            suspendTransaction(database) {
         PunishmentsTable.deleteReturning(listOf(PunishmentsTable.punishedProfileId)) {
             PunishmentsTable.caseId eq caseId
         }.map {
@@ -122,6 +125,10 @@ class PunishmentsFeature : Feature(PUNISHMENTS) {
                 id = profileId,
                 bypassCache = true
             )
+        }
+            }
+        } catch (e: Exception) {
+            NexusPlugin.logger.warning("Failed to withdraw punishment '$caseId': ${e.message}")
         }
     }
 }

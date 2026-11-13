@@ -279,8 +279,9 @@ class ParkourRuntimeService(private val feature: ParkourFeature) {
 
         feature.scheduler.launch {
             try {
+                val database = NexusPlugin.database ?: return@launch
                 val startedAt = finishedAt - timing.duration
-                val outcome = transaction(NexusPlugin.database) {
+                val outcome = transaction(database) {
                     val priorForPlayer = ParkourSegmentResultsTable
                         .select(ParkourSegmentResultsTable.duration)
                         .where {
@@ -579,4 +580,3 @@ private data class PendingSessionEnd(
     val nodeKey: String,
     val crouchedAt: Instant
 )
-

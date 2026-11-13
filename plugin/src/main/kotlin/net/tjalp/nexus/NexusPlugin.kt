@@ -37,7 +37,7 @@ import org.jetbrains.exposed.v1.jdbc.Database
 object NexusPlugin : JavaPlugin() {
 
     lateinit var profiles: ProfilesService; private set
-    lateinit var database: Database; private set
+    var database: Database? = null; private set
     var redis: RedisController? = null; internal set
     lateinit var scheduler: Scheduler; private set
     lateinit var configuration: NexusConfig; private set
@@ -67,13 +67,17 @@ object NexusPlugin : JavaPlugin() {
         reloadConfiguration()
 
         scheduler = Scheduler(id = "nexus")
-        database = Database.connect(
-            url = configuration.database.url,
-            driver = configuration.database.driver,
-            user = configuration.database.user,
-            password = configuration.database.password
-        )
-        runMigrations()
+        database = try {
+            Database.connect(
+                url = configuration.database.url,
+                driver = configuration.database.driver,
+                user = configuration.database.user,
+                password = configuration.database.password
+            ).also { runMigrations(it) }
+        } catch (e: Exception) {
+            logger.severe("Database unavailable: ${e.message}. Database-backed features will be unavailable.")
+            null
+        }
         redis = try {
             RedisController(
                 host = configuration.redis.host,
@@ -84,7 +88,17 @@ object NexusPlugin : JavaPlugin() {
             logger.warning("Failed to connect to Redis on startup: ${e.message}. Network features will be unavailable until Redis is reachable.")
             null
         }
-        profiles = ExposedProfilesService(db = database, redis = redis, scope = scheduler)
+        profiles = ExposedProfilesService(
+            db = database,
+            redis = redis,
+            scope = scheduler,
+            onDatabaseError = { e ->
+                logger.warning("Database operation failed: ${e.message}. Database-backed functionality is unavailable.")
+            },
+            onRedisError = { e ->
+                logger.warning("Redis operation failed: ${e.message}. Network synchronization is unavailable.")
+            }
+        )
         PacketManager.init()
         listeners += ProfileListener(profiles).also { it.register() }
 
@@ -130,14 +144,14 @@ object NexusPlugin : JavaPlugin() {
     }
 
     override fun onDisable() {
-        features.disposeAll()
+        if (::features.isInitialized) features.disposeAll()
         listeners.forEach { it.unregister() }
     }
 
     /**
      * Runs database migrations using Flyway. Migrations should be located in the `resources/db/migration` directory.
      */
-    private fun runMigrations() {
+    private fun runMigrations(database: Database) {
         val conf = configuration.database
         val pluginClassLoader = this::class.java.classLoader
         val flyway = Flyway.configure(pluginClassLoader)
