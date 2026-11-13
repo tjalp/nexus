@@ -15,7 +15,9 @@ import kotlinx.coroutines.future.future
 import kotlinx.coroutines.launch
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.Component.text
+import net.kyori.adventure.text.Component.translatable
 import net.kyori.adventure.text.format.NamedTextColor
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.Constants.PRIMARY_COLOR
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.feature.servers.NetworkState
@@ -58,7 +60,7 @@ object ServerCommand {
         val serversFeature = NexusPlugin.servers
 
         if (serversFeature == null) {
-            sender.sendMessage(Component.text("Servers feature is not enabled", NamedTextColor.RED))
+            sender.sendMessage(translatable("command.server.feature_disabled", NamedTextColor.RED))
             return Command.SINGLE_SUCCESS
         }
 
@@ -66,11 +68,11 @@ object ServerCommand {
             val servers = serversFeature.getOnlineServers()
 
             if (servers.isEmpty()) {
-                sender.sendMessage(Component.text("No servers are currently online", NamedTextColor.YELLOW))
+                sender.sendMessage(translatable("command.server.list.empty", NamedTextColor.YELLOW))
                 return@launch
             }
 
-            sender.sendMessage(Component.text("Online Servers:", PRIMARY_COLOR))
+            sender.sendMessage(translatable("command.server.list.title", PRIMARY_COLOR))
             servers.forEach { server ->
                 val typeColor = when (server.type) {
                     ServerType.CREATIVE -> NamedTextColor.AQUA
@@ -121,13 +123,13 @@ object ServerCommand {
         val serversFeature = NexusPlugin.servers
 
         if (serversFeature == null) {
-            sender.sendMessage(Component.text("Servers feature is not enabled", NamedTextColor.RED))
+            sender.sendMessage(translatable("command.server.feature_disabled", NamedTextColor.RED))
             return Command.SINGLE_SUCCESS
         }
 
         if (serversFeature.networkState == NetworkState.DEGRADED) {
             sender.sendMessage(
-                Component.text("Transfers are currently disabled: network is in DEGRADED mode (Redis unavailable).", NamedTextColor.RED)
+                translatable("command.server.transfer.network_degraded", NamedTextColor.RED)
             )
             return Command.SINGLE_SUCCESS
         }
@@ -140,34 +142,35 @@ object ServerCommand {
             }
 
             if (targetServer == null) {
-                sender.sendMessage(
-                    Component.text("Server '", NamedTextColor.RED)
-                        .append(Component.text(serverIdOrName, NamedTextColor.YELLOW))
-                        .append(Component.text("' not found or is offline", NamedTextColor.RED))
-                )
+                sender.sendMessage(translatable(
+                    "command.server.transfer.not_found",
+                    NamedTextColor.RED,
+                    Argument.string("server", serverIdOrName)
+                ))
                 return@launch
             }
 
             if (targetServer.id == serversFeature.serverInfo.id) {
-                sender.sendMessage(
-                    text("You are already on server ", NamedTextColor.RED)
-                        .append(text(targetServer.name, PRIMARY_COLOR))
-                )
+                sender.sendMessage(translatable(
+                    "command.server.transfer.already_there",
+                    NamedTextColor.RED,
+                    Argument.string("server", targetServer.name)
+                ))
                 return@launch
             }
 
             players.forEach { player ->
                 launch {
-                    player.sendActionBar(
-                        Component.text("Transferring to ", NamedTextColor.GRAY)
-                            .append(Component.text(targetServer.name, PRIMARY_COLOR))
-                            .append(Component.text("...", NamedTextColor.GRAY))
-                    )
+                    player.sendActionBar(translatable(
+                        "command.server.transfer.starting",
+                        NamedTextColor.GRAY,
+                        Argument.string("server", targetServer.name)
+                    ))
 
                     val success = serversFeature.transferPlayer(player, targetServer.id)
 
                     if (!success) {
-                        player.sendMessage(Component.text("Failed to transfer to server", NamedTextColor.RED))
+                        player.sendMessage(translatable("command.server.transfer.failed", NamedTextColor.RED))
                     }
                 }
             }
@@ -176,6 +179,5 @@ object ServerCommand {
         return Command.SINGLE_SUCCESS
     }
 }
-
 
 

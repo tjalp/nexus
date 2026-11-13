@@ -7,9 +7,11 @@ import net.kyori.adventure.audience.Audience
 import net.kyori.adventure.audience.ForwardingAudience
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.Component.text
+import net.kyori.adventure.text.Component.translatable
 import net.kyori.adventure.text.Component.textOfChildren
 import net.kyori.adventure.text.format.NamedTextColor.DARK_GRAY
 import net.kyori.adventure.text.format.NamedTextColor.RED
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.kyori.adventure.text.format.TextDecoration.BOLD
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.util.asEntity
@@ -146,7 +148,11 @@ abstract class Game(
                     leave(entity)
 
                     entity.sendMessage(
-                        text("You were kicked out of the game, because: ${result.message ?: "Unknown reason (${result.reason})"}", RED)
+                        translatable(
+                            "game.join.kicked",
+                            RED,
+                            Argument.string("reason", result.message ?: "Unknown reason (${result.reason})")
+                        )
                     )
 
                     return@async result

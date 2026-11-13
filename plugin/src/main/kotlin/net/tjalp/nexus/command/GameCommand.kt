@@ -17,6 +17,7 @@ import net.kyori.adventure.text.Component.*
 import net.kyori.adventure.text.JoinConfiguration.commas
 import net.kyori.adventure.text.event.HoverEvent.showText
 import net.kyori.adventure.text.format.NamedTextColor.RED
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.command.argument.GameArgument
 import net.tjalp.nexus.feature.games.Game
@@ -31,17 +32,17 @@ object GameCommand {
 
     private val ERROR_NO_ACTIVE_PHASE = DynamicCommandExceptionType { gameId: Any? ->
         MessageComponentSerializer.message()
-            .serialize(text("Game with ID $gameId does not have an active phase", RED))
+            .serialize(translatable("command.game.error.no_active_phase", RED, Argument.string("game_id", gameId.toString())))
     }
 
     private val ERROR_PHASE_NOT_FINISHABLE = DynamicCommandExceptionType { gameId: Any? ->
         MessageComponentSerializer.message()
-            .serialize(text("Current phase of game with ID $gameId is not finishable", RED))
+            .serialize(translatable("command.game.error.not_finishable", RED, Argument.string("game_id", gameId.toString())))
     }
 
     private val ERROR_PHASE_HAS_NO_TIMER = DynamicCommandExceptionType { gameId: Any? ->
         MessageComponentSerializer.message()
-            .serialize(text("Current phase of game with ID $gameId does not have a timer", RED))
+            .serialize(translatable("command.game.error.no_timer", RED, Argument.string("game_id", gameId.toString())))
     }
 
     private val games
@@ -56,10 +57,10 @@ object GameCommand {
                     .executes { context ->
                         val game = games.createGame(type)
 
-                        context.source.sender.sendMessage(textOfChildren(
-                            text("Created a new "),
-                            type.friendlyName,
-                            text(" game with ID ${game.id}")
+                        context.source.sender.sendMessage(translatable(
+                            "command.game.created",
+                            Argument.component("type", type.friendlyName),
+                            Argument.string("game_id", game.id)
                         ))
 
                         return@executes Command.SINGLE_SUCCESS
@@ -76,7 +77,10 @@ object GameCommand {
 
                         NexusPlugin.scheduler.launch {
                             game.enterNextPhase()
-                            context.source.sender.sendMessage(text("Entered next phase for game with ID ${game.id}"))
+                            context.source.sender.sendMessage(translatable(
+                                "command.game.next",
+                                Argument.string("game_id", game.id)
+                            ))
                         }
 
                         return@executes Command.SINGLE_SUCCESS
@@ -87,7 +91,10 @@ object GameCommand {
                         val game = context.getArgument("id", Game::class.java)
 
                         games.endGame(game)
-                        context.source.sender.sendMessage(text("Ended game with ID ${game.id}"))
+                        context.source.sender.sendMessage(translatable(
+                            "command.game.ended",
+                            Argument.string("game_id", game.id)
+                        ))
 
                         return@executes Command.SINGLE_SUCCESS
                     }))
@@ -107,7 +114,13 @@ object GameCommand {
                                             is JoinResult.Failure -> {
                                                 val msg = result.message ?: "Unknown reason (${result.reason})"
                                                 context.source.sender.sendMessage(
-                                                    text("Failed to join entity ${entity.name} to game ${game.id}: $msg", RED)
+                                                    translatable(
+                                                        "command.game.join.failed",
+                                                        RED,
+                                                        Argument.string("entity", entity.name),
+                                                        Argument.string("game_id", game.id),
+                                                        Argument.string("reason", msg)
+                                                    )
                                                 )
                                                 false
                                             }
@@ -115,9 +128,11 @@ object GameCommand {
                                     }
                                 }.awaitAll()
 
-                                context.source.sender.sendMessage(
-                                    text("Joined ${joined.count { it }} entities to game with ID ${game.id}")
-                                )
+                                context.source.sender.sendMessage(translatable(
+                                    "command.game.joined",
+                                    Argument.string("count", joined.count { it }.toString()),
+                                    Argument.string("game_id", game.id)
+                                ))
                             }
 
                             return@executes Command.SINGLE_SUCCESS
@@ -134,9 +149,10 @@ object GameCommand {
                             game.leave(player)
                         }
 
-                        context.source.sender.sendMessage(
-                            text("Removed ${entities.size} entities from their current games")
-                        )
+                        context.source.sender.sendMessage(translatable(
+                            "command.game.left",
+                            Argument.string("count", entities.size.toString())
+                        ))
 
                         return@executes Command.SINGLE_SUCCESS
                     }))
@@ -157,9 +173,11 @@ object GameCommand {
 
                             if (wasRunning) phase.timer.start()
 
-                            context.source.sender.sendMessage(
-                                text("Set timer for game with ID ${game.id} to ${remaining.seconds} remaining")
-                            )
+                            context.source.sender.sendMessage(translatable(
+                                "command.game.timer.set",
+                                Argument.string("game_id", game.id),
+                                Argument.string("remaining", remaining.seconds.toString())
+                            ))
 
                             return@executes Command.SINGLE_SUCCESS
                         })))
@@ -170,14 +188,20 @@ object GameCommand {
                         val participants = join(commas(true), game.participants.map { it.name() })
 
                         val phaseInfo = if (game.currentPhase != null) {
-                            "Current Phase: ${game.currentPhase!!::class.simpleName}"
-                        } else "No active phase"
+                            translatable(
+                                "command.game.info.phase",
+                                Argument.string("phase", game.currentPhase!!::class.simpleName.orEmpty())
+                            )
+                        } else translatable("command.game.info.no_phase")
 
                         context.source.sender.sendMessage(textOfChildren(
-                            text("Game ID: ${game.id}"),
-                            newline(), text("Type: ").append(game.type.friendlyName),
-                            newline(), text("Participants: ${game.participants.size}").hoverEvent(showText(participants)),
-                            newline(), text(phaseInfo)
+                            translatable("command.game.info.id", Argument.string("game_id", game.id)),
+                            newline(), translatable("command.game.info.type").append(game.type.friendlyName),
+                            newline(), translatable(
+                                "command.game.info.participants",
+                                Argument.string("count", game.participants.size.toString())
+                            ).hoverEvent(showText(participants)),
+                            newline(), phaseInfo
                         ))
 
                         return@executes Command.SINGLE_SUCCESS
@@ -192,7 +216,10 @@ object GameCommand {
 
                         NexusPlugin.scheduler.launch {
                             phase.finish()
-                            context.source.sender.sendMessage(text("Finished game with ID ${game.id}"))
+                            context.source.sender.sendMessage(translatable(
+                                "command.game.finished",
+                                Argument.string("game_id", game.id)
+                            ))
                         }
 
                         return@executes Command.SINGLE_SUCCESS

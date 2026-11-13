@@ -4,6 +4,8 @@ import com.mojang.brigadier.Command
 import com.mojang.brigadier.tree.LiteralCommandNode
 import io.papermc.paper.command.brigadier.CommandSourceStack
 import io.papermc.paper.command.brigadier.Commands.literal
+import net.kyori.adventure.text.Component.translatable
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.feature.seasons.Season
 
@@ -20,7 +22,10 @@ object SeasonCommand {
             base.then(literal(season.name.lowercase())
                 .executes { context ->
                     seasons.currentSeason = season
-                    context.source.sender.sendMessage("Season set to ${season.name.lowercase()}")
+                    context.source.sender.sendMessage(translatable(
+                        "command.season.set",
+                        Argument.string("season", season.name.lowercase())
+                    ))
                     return@executes Command.SINGLE_SUCCESS
                 })
         }

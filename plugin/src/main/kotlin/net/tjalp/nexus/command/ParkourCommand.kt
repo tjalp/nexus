@@ -19,6 +19,7 @@ import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component.text
 import net.kyori.adventure.text.Component.translatable
 import net.kyori.adventure.text.format.NamedTextColor
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.command.argument.ParkourLeaderboardArgument
 import net.tjalp.nexus.command.argument.ParkourNodeArgument
@@ -42,19 +43,19 @@ object ParkourCommand {
     private val visualizerBurstsRemaining = mutableMapOf<UUID, Int>()
 
     private val ERROR_NOT_PLAYER = SimpleCommandExceptionType(
-        MessageComponentSerializer.message().serialize(text("This command can only be run by a player."))
+        MessageComponentSerializer.message().serialize(translatable("command.parkour.error.not_player"))
     )
     private val ERROR_NOT_ENABLED = SimpleCommandExceptionType(
-        MessageComponentSerializer.message().serialize(text("The Parkour feature is not enabled."))
+        MessageComponentSerializer.message().serialize(translatable("command.parkour.error.not_enabled"))
     )
     private val ERROR_NO_SESSION = SimpleCommandExceptionType(
         MessageComponentSerializer.message().serialize(translatable("command.parkour.error.no_session"))
     )
     private val ERROR_DUPLICATE_NODE = SimpleCommandExceptionType(
-        MessageComponentSerializer.message().serialize(text("A node with that name already exists."))
+        MessageComponentSerializer.message().serialize(translatable("command.parkour.error.duplicate_node"))
     )
     private val ERROR_DUPLICATE_SEGMENT = SimpleCommandExceptionType(
-        MessageComponentSerializer.message().serialize(text("A segment with that name already exists."))
+        MessageComponentSerializer.message().serialize(translatable("command.parkour.error.duplicate_segment"))
     )
 
     private val parkour get() = NexusPlugin.parkour ?: throw ERROR_NOT_ENABLED.create()
@@ -220,7 +221,12 @@ object ParkourCommand {
         )
         feat.definitions.update(definition)
         feat.runtime.reindex()
-        player.sendMessage(text("Added $type node '$nodeKey'. Use /parkour node region to adjust.", NamedTextColor.GREEN))
+        player.sendMessage(translatable(
+            "command.parkour.node.added",
+            NamedTextColor.GREEN,
+            Argument.string("type", type.toString()),
+            Argument.string("node", nodeKey)
+        ))
         return Command.SINGLE_SUCCESS
     }
 
@@ -233,7 +239,12 @@ object ParkourCommand {
         feat.definitions.update(definition)
         feat.runtime.reindex()
 
-        source.sender.sendMessage(text("Updated ${node.key}'s name to '$name'.", NamedTextColor.GREEN))
+        source.sender.sendMessage(translatable(
+            "command.parkour.node.name_updated",
+            NamedTextColor.GREEN,
+            Argument.string("node", node.key),
+            Argument.string("name", name)
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -247,7 +258,12 @@ object ParkourCommand {
         feat.definitions.update(definition)
         feat.runtime.reindex()
 
-        source.sender.sendMessage(text("Updated ${node.key}'s type to '$type'.", NamedTextColor.GREEN))
+        source.sender.sendMessage(translatable(
+            "command.parkour.node.type_updated",
+            NamedTextColor.GREEN,
+            Argument.string("node", node.key),
+            Argument.string("type", type.toString())
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -270,7 +286,11 @@ object ParkourCommand {
         feat.definitions.update(definition)
         feat.runtime.reindex()
 
-        player.sendMessage(text("Updated region for node '${node.key}'.", NamedTextColor.GREEN))
+        player.sendMessage(translatable(
+            "command.parkour.node.region_updated",
+            NamedTextColor.GREEN,
+            Argument.string("node", node.key)
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -283,7 +303,11 @@ object ParkourCommand {
         feat.definitions.update(definition)
         feat.runtime.reindex()
 
-        player.sendMessage(text("Deleted node '${node.key}' and linked segments.", NamedTextColor.YELLOW))
+        player.sendMessage(translatable(
+            "command.parkour.node.deleted",
+            NamedTextColor.YELLOW,
+            Argument.string("node", node.key)
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -300,7 +324,13 @@ object ParkourCommand {
         )
         feat.definitions.update(definition)
 
-        player.sendMessage(text("Added segment '$segmentKey' (${from.key} → ${to.key}).", NamedTextColor.GREEN))
+        player.sendMessage(translatable(
+            "command.parkour.segment.added",
+            NamedTextColor.GREEN,
+            Argument.string("segment", segmentKey),
+            Argument.string("from", from.key),
+            Argument.string("to", to.key)
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -312,8 +342,11 @@ object ParkourCommand {
         definition.removeSegment(segment.key)
         feat.definitions.update(definition)
 
-        player.sendMessage(text("Deleted segment ", NamedTextColor.YELLOW)
-            .append(segment.displayName))
+        player.sendMessage(translatable(
+            "command.parkour.segment.deleted",
+            NamedTextColor.YELLOW,
+            Argument.component("segment", segment.displayName)
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -322,7 +355,7 @@ object ParkourCommand {
         val definition = parkour.definitions.definition
 
         if (definition.segments.isEmpty()) {
-            player.sendMessage(text("No segments to visualize.", NamedTextColor.YELLOW))
+            player.sendMessage(translatable("command.parkour.visualize.none", NamedTextColor.YELLOW))
             return Command.SINGLE_SUCCESS
         }
 
@@ -335,12 +368,16 @@ object ParkourCommand {
         }
 
         if (paths.isEmpty()) {
-            player.sendMessage(text("No segments are in your current world.", NamedTextColor.RED))
+            player.sendMessage(translatable("command.parkour.visualize.none_in_world", NamedTextColor.RED))
             return Command.SINGLE_SUCCESS
         }
 
         startSegmentVisualization(player, paths)
-        player.sendMessage(text("Visualizing ${paths.size} segment(s).", NamedTextColor.GREEN))
+        player.sendMessage(translatable(
+            "command.parkour.visualize.started",
+            NamedTextColor.GREEN,
+            Argument.string("count", paths.size.toString())
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -348,7 +385,7 @@ object ParkourCommand {
     private fun stopVisualization(player: Player): Int {
         activeVisualizers.remove(player.uniqueId)?.cancel()
         visualizerBurstsRemaining.remove(player.uniqueId)
-        player.sendMessage(text("Stopped parkour visualization.", NamedTextColor.YELLOW))
+        player.sendMessage(translatable("command.parkour.visualize.stopped", NamedTextColor.YELLOW))
         return Command.SINGLE_SUCCESS
     }
 
@@ -387,8 +424,12 @@ object ParkourCommand {
         definition.segments[idx] = newSegment
         feat.definitions.update(definition)
 
-        source.sender.sendMessage(text("Set segment ${segment.key}'s name to ", NamedTextColor.GREEN)
-            .append(newSegment.displayName))
+        source.sender.sendMessage(translatable(
+            "command.parkour.segment.name_updated",
+            NamedTextColor.GREEN,
+            Argument.string("segment", segment.key),
+            Argument.component("name", newSegment.displayName)
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -402,8 +443,12 @@ object ParkourCommand {
         definition.segments[idx] = newSegment
         feat.definitions.update(definition)
 
-        source.sender.sendMessage(text("Set segment ${segment.key}'s icon to ", NamedTextColor.GREEN)
-            .append(text(newSegment.iconModel.orEmpty())))
+        source.sender.sendMessage(translatable(
+            "command.parkour.segment.icon_updated",
+            NamedTextColor.GREEN,
+            Argument.string("segment", segment.key),
+            Argument.string("icon", newSegment.iconModel.orEmpty())
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -431,7 +476,7 @@ object ParkourCommand {
 
     private fun startRun(player: Player, node: ParkourNode): Int {
         if (node.type != NodeType.ENTRY) {
-            player.sendMessage(text("You can only start a run from an ENTRY node.", NamedTextColor.RED))
+            player.sendMessage(translatable("command.parkour.error.start_not_entry", NamedTextColor.RED))
             return Command.SINGLE_SUCCESS
         }
         parkour.runtime.startSession(player, node)
@@ -473,7 +518,7 @@ object ParkourCommand {
         val definition = parkour.definitions.definition
         val leaderboard = definition.leaderboards.find { it.segmentKey == segment.key }
         if (leaderboard != null) {
-            source.sender.sendMessage(text("A leaderboard for this segment already exists.", NamedTextColor.RED))
+            source.sender.sendMessage(translatable("command.parkour.error.duplicate_leaderboard", NamedTextColor.RED))
             return Command.SINGLE_SUCCESS
         }
 
@@ -489,8 +534,11 @@ object ParkourCommand {
         )
         parkour.definitions.update(definition)
 
-        source.sender.sendMessage(text("Added leaderboard for segment ", NamedTextColor.GREEN)
-            .append(segment.displayName))
+        source.sender.sendMessage(translatable(
+            "command.parkour.leaderboard.added",
+            NamedTextColor.GREEN,
+            Argument.component("segment", segment.displayName)
+        ))
 
         return Command.SINGLE_SUCCESS
     }
@@ -504,8 +552,14 @@ object ParkourCommand {
         lb?.dispose()
         parkour.leaderboardsSet.remove(lb)
 
-        source.sender.sendMessage(text("Removed leaderboard for segment ", NamedTextColor.YELLOW)
-            .append(definition.segmentByKey(leaderboard.segmentKey)?.displayName ?: text(leaderboard.segmentKey)))
+        source.sender.sendMessage(translatable(
+            "command.parkour.leaderboard.removed",
+            NamedTextColor.YELLOW,
+            Argument.component(
+                "segment",
+                definition.segmentByKey(leaderboard.segmentKey)?.displayName ?: text(leaderboard.segmentKey)
+            )
+        ))
 
         return Command.SINGLE_SUCCESS
     }

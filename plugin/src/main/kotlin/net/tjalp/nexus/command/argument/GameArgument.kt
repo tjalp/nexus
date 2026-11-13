@@ -8,7 +8,8 @@ import com.mojang.brigadier.suggestion.Suggestions
 import com.mojang.brigadier.suggestion.SuggestionsBuilder
 import io.papermc.paper.command.brigadier.MessageComponentSerializer
 import io.papermc.paper.command.brigadier.argument.CustomArgumentType
-import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.Component.translatable
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.feature.games.Game
 import java.util.concurrent.CompletableFuture
@@ -16,7 +17,10 @@ import java.util.concurrent.CompletableFuture
 object GameArgument : CustomArgumentType.Converted<Game, String> {
 
     private val ERROR_INVALID_GAME_ID: DynamicCommandExceptionType = DynamicCommandExceptionType { feature: Any? ->
-        MessageComponentSerializer.message().serialize(Component.text("No game found with id: $feature"))
+        MessageComponentSerializer.message().serialize(translatable(
+            "command.argument.unknown_game",
+            Argument.string("game_id", feature.toString())
+        ))
     }
 
     override fun convert(nativeType: String): Game {

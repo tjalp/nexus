@@ -8,7 +8,8 @@ import com.mojang.brigadier.suggestion.Suggestions
 import com.mojang.brigadier.suggestion.SuggestionsBuilder
 import io.papermc.paper.command.brigadier.MessageComponentSerializer
 import io.papermc.paper.command.brigadier.argument.CustomArgumentType
-import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.Component.translatable
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.feature.FeatureDefinition
 import net.tjalp.nexus.feature.FeatureRegistry
 import java.util.concurrent.CompletableFuture
@@ -16,7 +17,10 @@ import java.util.concurrent.CompletableFuture
 object FeatureDefinitionArgument : CustomArgumentType.Converted<FeatureDefinition, String> {
 
     private val ERROR_INVALID_FEATURE: DynamicCommandExceptionType = DynamicCommandExceptionType { feature: Any? ->
-        MessageComponentSerializer.message().serialize(Component.text("Unknown feature: $feature"))
+        MessageComponentSerializer.message().serialize(translatable(
+            "command.argument.unknown_feature",
+            Argument.string("feature", feature.toString())
+        ))
     }
 
     override fun convert(nativeType: String): FeatureDefinition {

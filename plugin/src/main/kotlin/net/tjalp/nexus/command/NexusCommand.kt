@@ -15,6 +15,7 @@ import net.kyori.adventure.text.Component.text
 import net.kyori.adventure.text.Component.translatable
 import net.kyori.adventure.text.TextComponent
 import net.kyori.adventure.text.format.NamedTextColor.*
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.Constants.PRIMARY_COLOR
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.command.argument.FeatureDefinitionArgument
@@ -47,7 +48,10 @@ object NexusCommand {
                         NexusPlugin.features.enableFeature(definition)
 
                         context.source.sender.server.onlinePlayers.forEach { it.updateCommands() }
-                        context.source.sender.sendMessage(text("Enabled feature '${definition.id}'"))
+                        context.source.sender.sendMessage(translatable(
+                            "nexus.command.feature.enabled",
+                            Argument.string("feature", definition.id)
+                        ))
 
                         return@executes Command.SINGLE_SUCCESS
                     })
@@ -60,7 +64,10 @@ object NexusCommand {
                         feature.dispose()
 
                         context.source.sender.server.onlinePlayers.forEach { it.updateCommands() }
-                        context.source.sender.sendMessage(text("Disabled feature '${feature.id}'"))
+                        context.source.sender.sendMessage(translatable(
+                            "nexus.command.feature.disabled",
+                            Argument.string("feature", feature.id)
+                        ))
 
                         return@executes Command.SINGLE_SUCCESS
                     })
@@ -74,7 +81,10 @@ object NexusCommand {
                         NexusPlugin.features.enableFeature(definition)
 
                         context.source.sender.server.onlinePlayers.forEach { it.updateCommands() }
-                        context.source.sender.sendMessage(text("Reloaded feature '${definition.id}'"))
+                        context.source.sender.sendMessage(translatable(
+                            "nexus.command.feature.reloaded",
+                            Argument.string("feature", definition.id)
+                        ))
 
                         return@executes Command.SINGLE_SUCCESS
                     }))
@@ -88,7 +98,7 @@ object NexusCommand {
                     NexusPlugin.features.disposeAll()
                     NexusPlugin.features.enableFeatures()
                     context.source.sender.server.onlinePlayers.forEach { it.updateCommands() }
-                    context.source.sender.sendMessage("Reloaded config and features")
+                    context.source.sender.sendMessage(translatable("nexus.command.reload"))
                     return@executes Command.SINGLE_SUCCESS
                 })
             .then(literal("schedulers")

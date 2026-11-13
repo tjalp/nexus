@@ -8,6 +8,8 @@ import io.papermc.paper.command.brigadier.Commands.literal
 import io.papermc.paper.command.brigadier.argument.ArgumentTypes
 import io.papermc.paper.command.brigadier.argument.resolvers.selector.EntitySelectorArgumentResolver
 import io.papermc.paper.registry.RegistryKey
+import net.kyori.adventure.text.Component.translatable
+import net.kyori.adventure.text.minimessage.translation.Argument
 import net.tjalp.nexus.NexusPlugin
 import org.bukkit.entity.EntityType
 
@@ -28,7 +30,11 @@ object DisguiseCommand {
                                 NexusPlugin.disguises?.provider?.disguise(target, entityType)
                             }
 
-                            context.source.sender.sendMessage("Disguised ${targets.size} entity(ies) as ${entityType.name}")
+                            context.source.sender.sendMessage(translatable(
+                                "command.disguise.set",
+                                Argument.string("count", targets.size.toString()),
+                                Argument.string("entity", entityType.name)
+                            ))
 
                             return@executes Command.SINGLE_SUCCESS
                         })))
@@ -42,7 +48,10 @@ object DisguiseCommand {
                             NexusPlugin.disguises?.provider?.undisguise(target)
                         }
 
-                        context.source.sender.sendMessage("Removed disguises from ${targets.size} entity(ies)")
+                        context.source.sender.sendMessage(translatable(
+                            "command.disguise.reset",
+                            Argument.string("count", targets.size.toString())
+                        ))
 
                         return@executes Command.SINGLE_SUCCESS
                     }))
@@ -51,15 +60,18 @@ object DisguiseCommand {
                     .executes { context ->
                         val targetResolver = context.getArgument("target", EntitySelectorArgumentResolver::class.java)
                         val target = targetResolver.resolve(context.source).firstOrNull() ?: run {
-                            context.source.sender.sendMessage("No entity found")
+                            context.source.sender.sendMessage(translatable("command.disguise.query.not_found"))
                             return@executes Command.SINGLE_SUCCESS
                         }
                         val disguise = NexusPlugin.disguises?.provider?.getDisguise(target)
 
                         if (disguise != null) {
-                            context.source.sender.sendMessage("Entity is disguised as ${disguise.name}")
+                            context.source.sender.sendMessage(translatable(
+                                "command.disguise.query.disguised",
+                                Argument.string("entity", disguise.name)
+                            ))
                         } else {
-                            context.source.sender.sendMessage("Entity is not disguised")
+                            context.source.sender.sendMessage(translatable("command.disguise.query.not_disguised"))
                         }
 
                         return@executes Command.SINGLE_SUCCESS

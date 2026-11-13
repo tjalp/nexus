@@ -54,7 +54,7 @@ class ServersListener(
             // First stage: profile lookup. Check for duplicate sessions.
             runBlocking {
                 val id = conn.authenticatedProfile?.id ?: run {
-                    event.kickMessage(text("Failed to verify your profile, please try again later", RED))
+                    event.kickMessage(translatable("multiserver.kick.profile_verification_failed", RED))
                     return@runBlocking
                 }
 
@@ -94,7 +94,7 @@ class ServersListener(
 
                 if (token == null) {
                     event.kickMessage(
-                        text("Transfer validation failed: missing or invalid transfer token. Please try again.", RED)
+                        translatable("multiserver.kick.invalid_transfer", RED)
                     )
                 }
             }
