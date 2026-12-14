@@ -18,14 +18,12 @@ import net.kyori.adventure.text.JoinConfiguration.commas
 import net.kyori.adventure.text.event.HoverEvent.showText
 import net.kyori.adventure.text.format.NamedTextColor.RED
 import net.kyori.adventure.text.minimessage.translation.Argument
-import net.tjalp.nexus.Constants.PRIMARY_COLOR
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.command.argument.GameArgument
 import net.tjalp.nexus.feature.minigames.*
 import net.tjalp.nexus.feature.minigames.phase.FinishablePhase
 import net.tjalp.nexus.feature.minigames.phase.TimerPhase
 import org.bukkit.entity.Player
-import org.bukkit.entity.Snowman
 import kotlin.time.Duration.Companion.seconds
 
 object GameCommand {
@@ -155,24 +153,6 @@ object GameCommand {
                             Argument.string("count", entities.size.toString())
                         ))
 
-                        return@executes Command.SINGLE_SUCCESS
-                    }))
-            .then(literal("addbot")
-                .then(argument("id", GameArgument)
-                    .executes { context ->
-                        val game = context.getArgument("id", Minigame::class.java)
-                        val player = context.source.sender as? Player
-                        val spawnLoc = player?.location?.clone()?.add(player.location.direction.multiply(3.0))
-                            ?: player?.location ?: NexusPlugin.server.worlds.first().spawnLocation
-
-                        val bot = game.spawnEntityParticipant(spawnLoc, Snowman::class.java) {
-                            it.customName(text("Frost Bot", PRIMARY_COLOR))
-                            it.isCustomNameVisible = true
-                        }
-
-                        context.source.sender.sendMessage(
-                            text("Added AI bot participant (${bot.name}) to minigame ${game.id}", PRIMARY_COLOR)
-                        )
                         return@executes Command.SINGLE_SUCCESS
                     }))
             .then(literal("timer")
