@@ -7,7 +7,8 @@ object FeatureKeys {
     const val CHAT = "chat"
     const val DISGUISES = "disguises"
     const val GAMERULES = "gamerules"
-    const val GAMES = "games"
+    const val MINIGAMES = "minigames"
+    const val GAMES = MINIGAMES
     const val NOTICES = "notices"
     const val PHYSICAL_SPECTATOR = "physical_spectator"
     const val PLAYER_LIST = "player_list"

@@ -18,14 +18,14 @@ import net.kyori.adventure.text.JoinConfiguration.commas
 import net.kyori.adventure.text.event.HoverEvent.showText
 import net.kyori.adventure.text.format.NamedTextColor.RED
 import net.kyori.adventure.text.minimessage.translation.Argument
+import net.tjalp.nexus.Constants.PRIMARY_COLOR
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.command.argument.GameArgument
-import net.tjalp.nexus.feature.games.Game
-import net.tjalp.nexus.feature.games.GameType
-import net.tjalp.nexus.feature.games.JoinResult
-import net.tjalp.nexus.feature.games.currentGame
-import net.tjalp.nexus.feature.games.phase.FinishablePhase
-import net.tjalp.nexus.feature.games.phase.TimerPhase
+import net.tjalp.nexus.feature.minigames.*
+import net.tjalp.nexus.feature.minigames.phase.FinishablePhase
+import net.tjalp.nexus.feature.minigames.phase.TimerPhase
+import org.bukkit.entity.Player
+import org.bukkit.entity.Snowman
 import kotlin.time.Duration.Companion.seconds
 
 object GameCommand {
@@ -45,19 +45,21 @@ object GameCommand {
             .serialize(translatable("command.game.error.no_timer", RED, Argument.string("game_id", gameId.toString())))
     }
 
-    private val games
-        get() = NexusPlugin.games ?: error("Games feature is not enabled")
+    private val minigames
+        get() = NexusPlugin.minigames ?: error("Minigames feature is not enabled")
 
     fun create(): LiteralCommandNode<CommandSourceStack> {
         val createNode = literal("create")
 
-        for (type in GameType.entries) {
+        for (type in MinigameType.entries) {
             createNode
-                .then(literal(type.name.lowercase())
+                .then(literal(type.id)
                     .executes { context ->
-                        val game = games.createGame(type)
+                        val sender = context.source.sender
+                        val host = if (sender is Player) MinigameHost.Player(sender.uniqueId) else MinigameHost.System
+                        val game = minigames.createGame(type, host)
 
-                        context.source.sender.sendMessage(translatable(
+                        sender.sendMessage(translatable(
                             "command.game.created",
                             Argument.component("type", type.friendlyName),
                             Argument.string("game_id", game.id)
@@ -68,12 +70,12 @@ object GameCommand {
         }
 
         return literal("game")
-            .requires { NexusPlugin.games != null && it.sender.hasPermission("nexus.command.game") }
+            .requires { NexusPlugin.minigames != null && it.sender.hasPermission("nexus.command.game") }
             .then(createNode)
             .then(literal("next")
                 .then(argument("id", GameArgument)
                     .executes { context ->
-                        val game = context.getArgument("id", Game::class.java)
+                        val game = context.getArgument("id", Minigame::class.java)
 
                         NexusPlugin.scheduler.launch {
                             game.enterNextPhase()
@@ -88,9 +90,9 @@ object GameCommand {
             .then(literal("end")
                 .then(argument("id", GameArgument)
                     .executes { context ->
-                        val game = context.getArgument("id", Game::class.java)
+                        val game = context.getArgument("id", Minigame::class.java)
 
-                        games.endGame(game)
+                        minigames.endGame(game)
                         context.source.sender.sendMessage(translatable(
                             "command.game.ended",
                             Argument.string("game_id", game.id)
@@ -102,7 +104,7 @@ object GameCommand {
                 .then(argument("id", GameArgument)
                     .then(argument("targets", ArgumentTypes.entities())
                         .executes { context ->
-                            val game = context.getArgument("id", Game::class.java)
+                            val game = context.getArgument("id", Minigame::class.java)
                             val resolver = context.getArgument("targets", EntitySelectorArgumentResolver::class.java)
                             val entities = resolver.resolve(context.source)
 
@@ -143,10 +145,9 @@ object GameCommand {
                         val resolver = context.getArgument("targets", EntitySelectorArgumentResolver::class.java)
                         val entities = resolver.resolve(context.source)
 
-                        entities.forEach { player ->
-                            val game = player.currentGame ?: return@forEach
-
-                            game.leave(player)
+                        entities.forEach { entity ->
+                            val game = entity.currentMinigame ?: return@forEach
+                            game.leave(entity)
                         }
 
                         context.source.sender.sendMessage(translatable(
@@ -156,11 +157,29 @@ object GameCommand {
 
                         return@executes Command.SINGLE_SUCCESS
                     }))
+            .then(literal("addbot")
+                .then(argument("id", GameArgument)
+                    .executes { context ->
+                        val game = context.getArgument("id", Minigame::class.java)
+                        val player = context.source.sender as? Player
+                        val spawnLoc = player?.location?.clone()?.add(player.location.direction.multiply(3.0))
+                            ?: player?.location ?: NexusPlugin.server.worlds.first().spawnLocation
+
+                        val bot = game.spawnEntityParticipant(spawnLoc, Snowman::class.java) {
+                            it.customName(text("Frost Bot", PRIMARY_COLOR))
+                            it.isCustomNameVisible = true
+                        }
+
+                        context.source.sender.sendMessage(
+                            text("Added AI bot participant (${bot.name}) to minigame ${game.id}", PRIMARY_COLOR)
+                        )
+                        return@executes Command.SINGLE_SUCCESS
+                    }))
             .then(literal("timer")
                 .then(argument("id", GameArgument)
                     .then(argument("remaining", LongArgumentType.longArg(0))
                         .executes { context ->
-                            val game = context.getArgument("id", Game::class.java)
+                            val game = context.getArgument("id", Minigame::class.java)
                             val remaining = context.getArgument("remaining", Long::class.java)
                             val phase = game.currentPhase ?: throw ERROR_NO_ACTIVE_PHASE.create(game.id)
 
@@ -184,7 +203,7 @@ object GameCommand {
             .then(literal("info")
                 .then(argument("id", GameArgument)
                     .executes { context ->
-                        val game = context.getArgument("id", Game::class.java)
+                        val game = context.getArgument("id", Minigame::class.java)
                         val participants = join(commas(true), game.participants.map { it.name() })
 
                         val phaseInfo = if (game.currentPhase != null) {
@@ -209,7 +228,7 @@ object GameCommand {
             .then(literal("finish")
                 .then(argument("id", GameArgument)
                     .executes { context ->
-                        val game = context.getArgument("id", Game::class.java)
+                        val game = context.getArgument("id", Minigame::class.java)
                         val phase = game.currentPhase ?: throw ERROR_NO_ACTIVE_PHASE.create(game.id)
 
                         if (phase !is FinishablePhase) throw ERROR_PHASE_NOT_FINISHABLE.create(game.id)
@@ -227,7 +246,7 @@ object GameCommand {
             .then(literal("settings")
                 .then(argument("id", GameArgument)
                     .executes { context ->
-                        val game = context.getArgument("id", Game::class.java)
+                        val game = context.getArgument("id", Minigame::class.java)
                         val settings = game.settings
 
                         context.source.sender.showDialog(settings.dialog())

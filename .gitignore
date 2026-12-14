@@ -8,6 +8,7 @@ backend/docs/
 dev/plugins/
 dev/*-plugins/
 dev/*-server-data/
+*.env
 
 ### IntelliJ IDEA ###
 .idea/modules.xml

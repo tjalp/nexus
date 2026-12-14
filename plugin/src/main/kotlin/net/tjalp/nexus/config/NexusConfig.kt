@@ -68,7 +68,7 @@ data class FeaturesConfig(
     val chat: ChatConfig,
     val disguises: DisguisesConfig,
     val gamerules: GameRulesConfig,
-    val games: GamesConfig,
+    val minigames: MinigamesConfig = MinigamesConfig(),
     val notices: NoticesConfig,
     @Setting("physical_spectator") val physicalSpectator: PhysicalSpectatorConfig,
     @Setting("player_list") val playerList: PlayerListConfig,
@@ -78,7 +78,9 @@ data class FeaturesConfig(
     @Setting("teleport_requests") val teleportRequests: TeleportRequestsConfig,
     val waypoints: WaypointsConfig,
     val parkour: ParkourConfig
-)
+) {
+    val games: MinigamesConfig get() = minigames
+}
 
 @ConfigSerializable
 data class ChatConfig(
@@ -107,9 +109,11 @@ data class GameRulesConfig(
 )
 
 @ConfigSerializable
-data class GamesConfig(
+data class MinigamesConfig(
     val enable: Boolean = true
 )
+
+typealias GamesConfig = MinigamesConfig
 
 @ConfigSerializable
 data class NoticesConfig(

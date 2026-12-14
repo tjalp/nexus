@@ -8,7 +8,7 @@ import net.tjalp.nexus.feature.FeatureManager
 import net.tjalp.nexus.feature.chat.ChatFeature
 import net.tjalp.nexus.feature.disguises.DisguiseFeature
 import net.tjalp.nexus.feature.gamerules.GameRulesFeature
-import net.tjalp.nexus.feature.games.GamesFeature
+import net.tjalp.nexus.feature.minigames.MinigamesFeature
 import net.tjalp.nexus.feature.notices.NoticesFeature
 import net.tjalp.nexus.feature.parkour.ParkourFeature
 import net.tjalp.nexus.feature.physicalspectator.PhysicalSpectatorFeature
@@ -50,7 +50,8 @@ object NexusPlugin : JavaPlugin() {
     val chat: ChatFeature? get() = features.getFeature()
     val disguises: DisguiseFeature? get() = features.getFeature()
     val gameRules: GameRulesFeature? get() = features.getFeature()
-    val games: GamesFeature? get() = features.getFeature()
+    val minigames: MinigamesFeature? get() = features.getFeature()
+    val games: MinigamesFeature? get() = minigames
     val notices: NoticesFeature? get() = features.getFeature()
     val physicalSpectator: PhysicalSpectatorFeature? get() = features.getFeature()
     val playerList: PlayerListFeature? get() = features.getFeature()

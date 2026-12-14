@@ -1,4 +1,4 @@
-package net.tjalp.nexus.feature.games.frostball_frenzy
+package net.tjalp.nexus.feature.minigames.frostball_frenzy
 
 import io.papermc.paper.dialog.Dialog
 import io.papermc.paper.registry.data.dialog.ActionButton
@@ -11,20 +11,26 @@ import net.kyori.adventure.text.Component.text
 import net.kyori.adventure.text.Component.translatable
 import net.kyori.adventure.text.event.ClickCallback
 import net.tjalp.nexus.Constants.PRIMARY_COLOR
-import net.tjalp.nexus.feature.games.*
+import net.tjalp.nexus.feature.minigames.*
 
-class FrostballFrenzyGame(feature: GamesFeature) : Game(feature = feature, type = GameType.FROSTBALL_FRENZY) {
+class FrostballFrenzyGame(
+    feature: MinigamesFeature,
+    id: String = List(6) {
+        ('a'..'z') + ('A'..'Z') + ('0'..'9')
+    }.flatten().shuffled().take(6).joinToString(""),
+    host: MinigameHost = MinigameHost.System
+) : Minigame(feature = feature, id = id, type = MinigameType.FROSTBALL_FRENZY, host = host) {
 
     override val settings: Settings = Settings()
 
-    override val nextPhase: GamePhase
+    override val nextPhase: MinigamePhase
         get() = if (currentPhase == null || currentPhase is FrostballFrenzyFightPhase) {
             FrostballFrenzyWaitingPhase(this)
         } else {
             FrostballFrenzyFightPhase(this)
         }
 
-    inner class Settings : GameSettings {
+    inner class Settings : MinigameSettings {
         private val dialogAction: DialogAction
             get() = DialogAction.customClick({ view, audience ->
                 minPlayers = view.getFloat("minPlayers")!!.toInt()
@@ -40,6 +46,7 @@ class FrostballFrenzyGame(feature: GamesFeature) : Game(feature = feature, type 
 
         override var maxPlayers: Int = 16
         override var minPlayers: Int = 2
+        override var allowEntities: Boolean = true
 
         override fun dialog() = Dialog.create { builder ->
             builder.empty()

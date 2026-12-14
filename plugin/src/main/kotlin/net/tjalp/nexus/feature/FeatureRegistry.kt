@@ -6,7 +6,7 @@ import net.tjalp.nexus.config.FeaturesConfig
 import net.tjalp.nexus.feature.FeatureKeys.CHAT
 import net.tjalp.nexus.feature.FeatureKeys.DISGUISES
 import net.tjalp.nexus.feature.FeatureKeys.GAMERULES
-import net.tjalp.nexus.feature.FeatureKeys.GAMES
+import net.tjalp.nexus.feature.FeatureKeys.MINIGAMES
 import net.tjalp.nexus.feature.FeatureKeys.NOTICES
 import net.tjalp.nexus.feature.FeatureKeys.PARKOUR
 import net.tjalp.nexus.feature.FeatureKeys.PHYSICAL_SPECTATOR
@@ -19,7 +19,7 @@ import net.tjalp.nexus.feature.FeatureKeys.WAYPOINTS
 import net.tjalp.nexus.feature.chat.ChatFeature
 import net.tjalp.nexus.feature.disguises.DisguiseFeature
 import net.tjalp.nexus.feature.gamerules.GameRulesFeature
-import net.tjalp.nexus.feature.games.GamesFeature
+import net.tjalp.nexus.feature.minigames.MinigamesFeature
 import net.tjalp.nexus.feature.notices.NoticesFeature
 import net.tjalp.nexus.feature.parkour.ParkourFeature
 import net.tjalp.nexus.feature.physicalspectator.PhysicalSpectatorFeature
@@ -59,10 +59,10 @@ object FeatureRegistry {
             { it.gamerules.enable }
         ),
         FeatureDefinition(
-            GAMES,
-            GamesFeature::class,
-            { GamesFeature() },
-            { it.games.enable }
+            MINIGAMES,
+            MinigamesFeature::class,
+            { MinigamesFeature() },
+            { it.minigames.enable }
         ),
         FeatureDefinition(
             NOTICES,

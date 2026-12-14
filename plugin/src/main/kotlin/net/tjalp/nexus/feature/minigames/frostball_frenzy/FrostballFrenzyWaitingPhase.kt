@@ -1,4 +1,4 @@
-package net.tjalp.nexus.feature.games.frostball_frenzy
+package net.tjalp.nexus.feature.minigames.frostball_frenzy
 
 import kotlinx.coroutines.launch
 import net.kyori.adventure.bossbar.BossBar
@@ -12,21 +12,23 @@ import net.kyori.adventure.text.format.NamedTextColor.*
 import net.kyori.adventure.title.Title.Times.times
 import net.kyori.adventure.title.Title.title
 import net.tjalp.nexus.Constants.PRIMARY_COLOR
-import net.tjalp.nexus.feature.games.Game
-import net.tjalp.nexus.feature.games.GamePhase
-import net.tjalp.nexus.feature.games.phase.TimerPhase
-import net.tjalp.nexus.feature.games.phase.WaitingPhase
-import net.tjalp.nexus.feature.games.prefix
+import net.tjalp.nexus.feature.minigames.Minigame
+import net.tjalp.nexus.feature.minigames.MinigamePhase
+import net.tjalp.nexus.feature.minigames.phase.TimerPhase
+import net.tjalp.nexus.feature.minigames.phase.WaitingPhase
+import net.tjalp.nexus.feature.minigames.prefix
 import net.tjalp.nexus.util.SecondCountdownTimer
 import org.bukkit.entity.Entity
+import org.bukkit.entity.Player
+import org.bukkit.entity.Snowman
 import java.util.*
 import kotlin.jvm.optionals.getOrDefault
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
-class FrostballFrenzyWaitingPhase(private val game: Game) : WaitingPhase(game), TimerPhase {
+class FrostballFrenzyWaitingPhase(override val minigame: Minigame) : WaitingPhase(minigame), TimerPhase {
 
-    private val scheduler = game.scheduler.fork("phase/waiting")
+    private val scheduler = minigame.scheduler.fork("phase/waiting")
 
     override var timer: SecondCountdownTimer = SecondCountdownTimer(scheduler, 30, onTick = { remaining ->
         updateBossBar(remaining)
@@ -35,34 +37,43 @@ class FrostballFrenzyWaitingPhase(private val game: Game) : WaitingPhase(game), 
             val titleText = text(remaining.toString(), PRIMARY_COLOR)
             val title = title(titleText, empty(), times(0.seconds.toJavaDuration(), 1.5.seconds.toJavaDuration(), 1.seconds.toJavaDuration()))
 
-            game.showTitle(title)
-            game.playSound(
+            minigame.showTitle(title)
+            minigame.playSound(
                 sound(key("block.note_block.bell"), Sound.Source.MASTER, .5f, 1f),
                 Sound.Emitter.self()
             )
         }
     }) {
-        game.scheduler.launch {
-            game.enterNextPhase()
+        // Solo check: If only 1 player is online/in-game and allowEntities is true, auto-spawn an AI Snowman bot
+        if (minigame.playerParticipants.size == 1 && minigame.entityParticipants.isEmpty() && minigame.settings.allowEntities) {
+            val player = minigame.playerParticipants.first()
+            val spawnLoc = player.location.clone().add(player.location.direction.multiply(4.0))
+            spawnLoc.y = player.location.y
+            minigame.spawnEntityParticipant(spawnLoc, Snowman::class.java) { bot ->
+                bot.customName(text("Frost Bot", PRIMARY_COLOR))
+                bot.isCustomNameVisible = true
+            }
+        }
+
+        minigame.scheduler.launch {
+            minigame.enterNextPhase()
         }
     }
 
-    private val bossBar =
-        bossBar(empty(), 1f, BossBar.Color.WHITE, BossBar.Overlay.PROGRESS)
+    private val bossBar = bossBar(empty(), 1f, BossBar.Color.WHITE, BossBar.Overlay.PROGRESS)
 
-    override suspend fun start(previous: GamePhase?) {
+    override suspend fun start(previous: MinigamePhase?) {
         updateBossBar()
-
         super.start(previous)
     }
 
     override suspend fun onJoin(entity: Entity) {
         super.onJoin(entity)
 
-        if (game.participants.size >= game.settings.minPlayers && !timer.isRunning) {
-            game.participants.forEach { participant ->
+        if (minigame.participants.size >= minigame.settings.minPlayers && !timer.isRunning) {
+            minigame.participants.forEach { participant ->
                 participant.sendMessage(
-                    game.prefix(participant.get(Identity.LOCALE).getOrDefault(Locale.US)).append(
+                    minigame.prefix(participant.get(Identity.LOCALE).getOrDefault(Locale.US)).append(
                         translatable("game.waiting.playercount.minimum.reached", PRIMARY_COLOR)
                     )
                 )
@@ -70,17 +81,21 @@ class FrostballFrenzyWaitingPhase(private val game: Game) : WaitingPhase(game), 
             timer.start()
         }
 
-        bossBar.addViewer(entity)
+        if (entity is Player) {
+            bossBar.addViewer(entity)
+        }
         updateBossBar()
     }
 
     override fun onLeave(entity: Entity) {
-        bossBar.removeViewer(entity)
+        if (entity is Player) {
+            bossBar.removeViewer(entity)
+        }
 
-        if (game.participants.size < game.settings.minPlayers && timer.isRunning) {
-            game.participants.forEach { participant ->
+        if (minigame.participants.size < minigame.settings.minPlayers && timer.isRunning) {
+            minigame.participants.forEach { participant ->
                 participant.sendMessage(
-                    game.prefix(participant.get(Identity.LOCALE).get()).append(
+                    minigame.prefix(participant.get(Identity.LOCALE).get()).append(
                         translatable("game.waiting.playercount.minimum.under", RED)
                     )
                 )
@@ -90,7 +105,6 @@ class FrostballFrenzyWaitingPhase(private val game: Game) : WaitingPhase(game), 
         }
 
         updateBossBar()
-
         super.onLeave(entity)
     }
 
@@ -101,7 +115,9 @@ class FrostballFrenzyWaitingPhase(private val game: Game) : WaitingPhase(game), 
         val name = text().color(nameColor).content("⌚ ${remaining.seconds}")
 
         if (!timer.isRunning) {
-            name.append(text(" | Waiting for players... (${game.participants.size}/${game.settings.minPlayers})", nameColor))
+            val current = minigame.participants.size
+            val min = minigame.settings.minPlayers
+            name.append(text(" | Waiting for players... ($current/$min)", nameColor))
         }
 
         bossBar.progress(progress.toFloat().coerceIn(0f, 1f))

@@ -9,10 +9,7 @@ import io.papermc.paper.registry.data.dialog.DialogBase
 import io.papermc.paper.registry.data.dialog.action.DialogAction
 import io.papermc.paper.registry.data.dialog.body.DialogBody
 import io.papermc.paper.registry.data.dialog.type.DialogType
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.*
 import kotlinx.datetime.TimeZone
 import net.kyori.adventure.audience.Audience
 import net.kyori.adventure.identity.Identity
@@ -55,6 +52,9 @@ class ProfileListener(private val profiles: ProfilesService) : Listener {
             val profile: ProfileSnapshot = try {
                 profiles.get(uniqueId, cache = true, allowCreation = true) ?: error("Failed to load or create profile")
             } catch (e: Throwable) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 e.printStackTrace()
                 event.connection.disconnect(
                     text(

@@ -1,4 +1,4 @@
-package net.tjalp.nexus.feature.games.frostball_frenzy
+package net.tjalp.nexus.feature.minigames.frostball_frenzy
 
 import com.destroystokyo.paper.entity.ai.Goal
 import com.destroystokyo.paper.entity.ai.GoalKey
@@ -8,7 +8,7 @@ import net.kyori.adventure.key.Key.key
 import net.kyori.adventure.sound.Sound
 import net.kyori.adventure.sound.Sound.sound
 import net.tjalp.nexus.NexusPlugin
-import net.tjalp.nexus.feature.games.currentGame
+import net.tjalp.nexus.feature.minigames.currentMinigame
 import org.bukkit.NamespacedKey
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Mob
@@ -24,8 +24,7 @@ class FrostballFrenzyGoal(
     var cooldown = 0
 
     override fun shouldActivate(): Boolean {
-        val game = mob.currentGame ?: return false
-
+        val game = mob.currentMinigame ?: return false
         return game.currentPhase is FrostballFrenzyFightPhase
     }
 
@@ -36,29 +35,31 @@ class FrostballFrenzyGoal(
 
     override fun tick() {
         if (cooldown > 0) cooldown--
-        val game = mob.currentGame ?: run {
+        val game = mob.currentMinigame ?: run {
             stop()
             return
         }
-        val closestPlayer = game.participants.minus(mob)
+        val closestTarget = game.participants.minus(mob)
             .minByOrNull { it.location.distanceSquared(mob.location) }
             ?: run {
                 stop()
                 return
             }
-        val distanceSquared = mob.location.distanceSquared(closestPlayer.location)
-        val hasLineOfSight = mob.hasLineOfSight(closestPlayer)
+        val distanceSquared = mob.location.distanceSquared(closestTarget.location)
+        val hasLineOfSight = mob.hasLineOfSight(closestTarget)
 
-        mob.target = closestPlayer as? LivingEntity
-        mob.lookAt(closestPlayer)
+        mob.target = closestTarget as? LivingEntity
+        mob.lookAt(closestTarget)
 
         if (distanceSquared > 10.0.pow(2) || !hasLineOfSight) {
-            mob.pathfinder.moveTo(closestPlayer.location, 1.25)
-        } else mob.pathfinder.stopPathfinding()
+            mob.pathfinder.moveTo(closestTarget.location, 1.25)
+        } else {
+            mob.pathfinder.stopPathfinding()
+        }
 
         if (hasLineOfSight && distanceSquared <= 20.0.pow(2) && cooldown <= 0) {
             val random = ThreadLocalRandom.current()
-            val location = if (closestPlayer is LivingEntity) closestPlayer.eyeLocation.clone().add(0.0, 0.2, 0.0) else closestPlayer.location.clone().add(0.0, 0.2, 0.0)
+            val location = if (closestTarget is LivingEntity) closestTarget.eyeLocation.clone().add(0.0, 0.2, 0.0) else closestTarget.location.clone().add(0.0, 0.2, 0.0)
             val launchVector = location.toVector().subtract(mob.eyeLocation.toVector()).normalize()
             val slightlyRandomizedVector = launchVector.clone().apply {
                 val spread = 0.2
