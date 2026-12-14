@@ -9,7 +9,7 @@ plugins {
 //    alias(libs.plugins.foojayResolverConventionPlugin)
 }
 
-version = "26.10.23"
+version = "26.12.14"
 
 repositories {
     mavenCentral()
@@ -38,12 +38,18 @@ dependencies {
     paperweight.paperDevBundle(libs.versions.paperApi)
 }
 
+configurations.configureEach {
+    resolutionStrategy.capabilitiesResolution.withCapability("org.spongepowered:configurate-core") {
+        selectHighestVersion()
+    }
+}
+
 tasks {
     val pluginVersion = version.toString()
     val icu4jVersion = libs.versions.icu4j.get()
 
     runServer {
-        minecraftVersion("26.3")
+        minecraftVersion("26.4")
         downloadPlugins {
 //            github("libraryaddict", "LibsDisguises", "v26.9.26", "LibsDisguises-26.9.26-Github.jar")
 //            hangar("ViaVersion", "5.9.1")

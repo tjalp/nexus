@@ -1,12 +1,12 @@
 package net.tjalp.nexus.config
 
+import org.geysermc.configurate.yaml.NodeStyle
+import org.geysermc.configurate.yaml.YamlConfigurationLoader
 import org.spongepowered.configurate.kotlin.extensions.get
 import org.spongepowered.configurate.kotlin.extensions.set
 import org.spongepowered.configurate.kotlin.objectMapperFactory
 import org.spongepowered.configurate.objectmapping.ConfigSerializable
 import org.spongepowered.configurate.objectmapping.meta.Setting
-import org.spongepowered.configurate.yaml.NodeStyle
-import org.spongepowered.configurate.yaml.YamlConfigurationLoader
 import java.nio.file.Path
 
 @ConfigSerializable

@@ -114,7 +114,7 @@ object NexusPlugin : JavaPlugin() {
         this.lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { commands ->
             commands.registrar().apply {
                 AnnounceCommand.create(this).forEach {
-                    register(it, "Announce messages to the server")
+//                    register(it, "Announce messages to the server")
                 }
 //                register(AnnounceCommand.create(dispatcher), "Announce messages to the server", AnnounceCommand.aliases)
                 register(BodyCommand.create(), "Body management commands")
