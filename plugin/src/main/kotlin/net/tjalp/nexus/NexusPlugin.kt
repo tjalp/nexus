@@ -128,7 +128,7 @@ object NexusPlugin : JavaPlugin() {
                 register(RecommendationsCommand.create(), "Show recommendations dialog")
                 register(RulesCommand.create(), "Show rules dialog")
                 register(SeasonCommand.create(), "Season management commands")
-                register(ServerCommand.create(), "Server management commands")
+                register(ServerCommand.create(), "Server and network management commands", ServerCommand.aliases)
                 register(TeleportRequestCommand.create(), "Teleport request commands", TeleportRequestCommand.aliases)
                 register(TimeZoneCommand.create(), "Time zone management commands")
                 register(WaypointCommand.create(), "Waypoint management commands")
@@ -147,6 +147,8 @@ object NexusPlugin : JavaPlugin() {
     override fun onDisable() {
         if (::features.isInitialized) features.disposeAll()
         listeners.forEach { it.unregister() }
+        redis?.close()
+        redis = null
     }
 
     /**

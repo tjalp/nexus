@@ -1,53 +1,46 @@
 package net.tjalp.nexus.feature.servers
 
 import kotlinx.coroutines.*
-import net.kyori.adventure.text.Component.text
-import net.kyori.adventure.text.Component.translatable
-import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder
 import net.tjalp.nexus.Feature
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.feature.FeatureKeys.SERVERS
-import net.tjalp.nexus.feature.chat.listener.ChatListener
+import net.tjalp.nexus.player.PlayerInfo
+import net.tjalp.nexus.player.PlayerNetworkEvent
 import net.tjalp.nexus.player.PlayerRegistry
 import net.tjalp.nexus.player.RedisPlayerRegistry
-import net.tjalp.nexus.profile.attachment.GeneralAttachment
-import net.tjalp.nexus.redis.RedisConfig
 import net.tjalp.nexus.redis.RedisController
-import net.tjalp.nexus.server.RedisServerRegistry
-import net.tjalp.nexus.server.ServerInfo
-import net.tjalp.nexus.server.ServerRegistry
-import net.tjalp.nexus.server.ServerType
+import net.tjalp.nexus.server.*
 import net.tjalp.nexus.transfer.TransferToken
 import net.tjalp.nexus.transfer.TransferTokenSigner
-import net.tjalp.nexus.util.miniMessage
 import net.tjalp.nexus.util.register
 import net.tjalp.nexus.util.unregister
 import org.bukkit.NamespacedKey
 import org.bukkit.entity.Player
-import org.bukkit.event.Listener
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Feature for managing multiserver infrastructure with Redis.
- *
- * Network transitions:
- * - Starts in [NetworkState.DEGRADED] while Redis is unavailable.
- * - Transitions to [NetworkState.ONLINE] once Redis becomes reachable.
- * - Returns to [NetworkState.DEGRADED] if Redis becomes unreachable during operation.
- *
- * While [NetworkState.DEGRADED]:
- * - Cross-server session checks are skipped (player may join freely).
- * - Transfers are disabled.
- *
- * While [NetworkState.ONLINE]:
- * - Full session enforcement via Redis registries.
- * - Transfers use a short-lived signed cookie ([TransferToken]) validated on the target.
+ * Coordinates independent server networking, health monitoring, global chat,
+ * signed proxy-less transfers, and graceful shutdown evacuation via Redis.
  */
-class ServersFeature : Feature(SERVERS), Listener {
+class ServersFeature : Feature(SERVERS) {
 
-    // ── Public properties ─────────────────────────────────────────────────────
+    sealed interface TransferResult {
+        data class Success(val target: ServerRecord) : TransferResult
+        data object NetworkDegraded : TransferResult
+        data object TargetNotFound : TransferResult
+        data class TargetOffline(val target: ServerRecord) : TransferResult
+        data class AlreadyOnServer(val target: ServerRecord) : TransferResult
+    }
+
+    sealed interface EvacuationResult {
+        data class Evacuated(val count: Int, val target: ServerRecord) : EvacuationResult
+        data object NoPlayers : EvacuationResult
+        data object NoTargetAvailable : EvacuationResult
+    }
 
     var networkState: NetworkState = NetworkState.DEGRADED
         private set
@@ -61,21 +54,34 @@ class ServersFeature : Feature(SERVERS), Listener {
     lateinit var serverInfo: ServerInfo
         private set
 
-    var globalChat: GlobalChatHandler? = null
+    lateinit var tokenSigner: TransferTokenSigner
         private set
 
-    // ── Private state ─────────────────────────────────────────────────────────
+    lateinit var transferCookieKey: NamespacedKey
+        private set
 
-    private var heartbeatJob: Job? = null
+    val instanceId: String = UUID.randomUUID().toString()
+    var heartbeatTtl: Long = 20
+        private set
+
+    @Volatile
+    var localRecord: ServerRecord? = null
+        private set
+
+    private val knownServersCache = ConcurrentHashMap<String, ServerRecord>()
+    private val onlinePlayersCache = ConcurrentHashMap<UUID, PlayerInfo>()
+
     private var initialConnectJob: Job? = null
     private var redisConnectionEventsJob: Job? = null
     private var pendingOnlineTransitionJob: Job? = null
     private var pendingDegradedTransitionJob: Job? = null
-    private val registryEventJobs = mutableListOf<Job>()
     private val networkTransitionInProgress = AtomicBoolean(false)
-    var heartbeatTtl: Long = 60; private set
-    lateinit var tokenSigner: TransferTokenSigner; private set
-    lateinit var transferCookieKey: NamespacedKey; private set
+    private var hasConnectedOnce = false
+    private val startedAtMillis = System.currentTimeMillis()
+
+    private var healthMonitor: ServerHealthMonitor? = null
+    private var announcementHandler: NetworkAnnouncementHandler? = null
+    private var globalChat: GlobalChatHandler? = null
     private lateinit var listener: ServersListener
 
     companion object {
@@ -85,19 +91,17 @@ class ServersFeature : Feature(SERVERS), Listener {
     override fun onEnable() {
         val config = NexusPlugin.configuration.features.servers
 
-        // Warn if default cookie secret is still in use
-        if (config.transferCookieSecret == TransferTokenSigner.DEFAULT_SECRET) {
+        if (config.transfer.cookieSecret == TransferTokenSigner.DEFAULT_SECRET) {
             NexusPlugin.logger.warning(
-                "[Servers] transfer_cookie_secret is set to the default value! " +
-                        "Change it in config.yml to a unique shared secret for your network."
+                "[Servers] features.servers.transfer.cookie_secret is set to the default value! " +
+                    "Change it in config.yml to a unique shared secret across your network."
             )
         }
 
-        // Parse server type from config
         val serverType = try {
             ServerType.valueOf(config.serverType.uppercase())
         } catch (_: IllegalArgumentException) {
-            NexusPlugin.logger.warning("Invalid server type '${config.serverType}', defaulting to OTHER")
+            NexusPlugin.logger.warning("[Servers] Invalid server type '${config.serverType}', defaulting to OTHER")
             ServerType.OTHER
         }
 
@@ -110,24 +114,24 @@ class ServersFeature : Feature(SERVERS), Listener {
             maxPlayers = config.maxPlayers
         )
 
-        heartbeatTtl = config.heartbeatTimeoutSeconds
-        tokenSigner = TransferTokenSigner(config.transferCookieSecret)
+        heartbeatTtl = config.health.heartbeatTimeoutSeconds.coerceAtLeast(5)
+        tokenSigner = TransferTokenSigner(config.transfer.cookieSecret)
         transferCookieKey = NamespacedKey(NexusPlugin, "transfer_token")
 
         listener = ServersListener(this).also { it.register() }
 
-        // Attempt immediate bring-up with the existing controller.
         val currentRedis = NexusPlugin.redis
         if (currentRedis != null) {
             watchRedisConnection(currentRedis)
-            initialConnectJob = scheduler.launch {
+            initialConnectJob = scheduler.launch(Dispatchers.Default) {
                 if (currentRedis.isReachable()) {
                     goOnline(currentRedis)
                 } else {
                     NexusPlugin.logger.warning(
-                        "[Servers] Redis is unavailable at startup – network state: DEGRADED. " +
-                                "Retrying every ${config.redisReconnectIntervalSeconds}s."
+                        "[Servers] Redis unreachable at startup – network state: DEGRADED. " +
+                            "Retrying every ${config.redisReconnectIntervalSeconds}s."
                     )
+                    currentRedis.close()
                     NexusPlugin.redis = null
                     initialConnectLoop(config.redisReconnectIntervalSeconds)
                 }
@@ -135,7 +139,7 @@ class ServersFeature : Feature(SERVERS), Listener {
         } else {
             NexusPlugin.logger.info(
                 "[Servers] Redis unavailable at startup – network state: DEGRADED. " +
-                        "Retrying every ${config.redisReconnectIntervalSeconds}s."
+                    "Retrying every ${config.redisReconnectIntervalSeconds}s."
             )
             initialConnectJob = scheduler.launch(Dispatchers.Default) {
                 initialConnectLoop(config.redisReconnectIntervalSeconds)
@@ -156,19 +160,23 @@ class ServersFeature : Feature(SERVERS), Listener {
         pendingDegradedTransitionJob = null
 
         if (networkState == NetworkState.ONLINE) {
-            runBlocking { shutdownNetwork() }
+            val config = NexusPlugin.configuration.features.servers
+            runBlocking {
+                if (config.features.evacuateOnShutdown &&
+                    NexusPlugin.server.isStopping &&
+                    NexusPlugin.server.onlinePlayers.isNotEmpty()
+                ) {
+                    evacuatePlayers(waitForFlush = true)
+                }
+                shutdownNetwork()
+            }
         }
 
-        goDegraded()
+        goDegraded(notifyAdmins = false)
     }
 
-    // ── Network lifecycle ──────────────────────────────────────────────────────
+    // ── Network lifecycle ────────────────────────────────────────────────────
 
-    /**
-     * Transitions the feature to [NetworkState.ONLINE] using the provided [redis] connection.
-     * Initialises registries, registers this server, resyncs currently-online players,
-     * and starts the heartbeat.
-     */
     private suspend fun goOnline(redis: RedisController) {
         if (!networkTransitionInProgress.compareAndSet(false, true)) return
         try {
@@ -176,26 +184,28 @@ class ServersFeature : Feature(SERVERS), Listener {
 
             NexusPlugin.logger.info("[Servers] Connecting to Redis...")
 
-            cancelRegistryEventJobs()
-
-            try {
-                RedisConfig.enableKeyspaceNotifications(redis)
-                RedisConfig.validateConfiguration(redis)
-            } catch (e: Exception) {
-                NexusPlugin.logger.warning("[Servers] Failed to configure Redis: ${e.message}")
-            }
-
             val newServerRegistry = RedisServerRegistry(redis, scheduler)
             val newPlayerRegistry = RedisPlayerRegistry(redis, scheduler)
 
             serverRegistry = newServerRegistry
             playerRegistry = newPlayerRegistry
 
-            // Register this server
+            val monitor = ServerHealthMonitor(this, newServerRegistry, newPlayerRegistry, startedAtMillis)
+            val announcements = NetworkAnnouncementHandler(this, newServerRegistry, newPlayerRegistry)
+            healthMonitor = monitor
+            announcementHandler = announcements
+            announcements.start()
+
+            val initialRecord = monitor.buildInitialRecord()
+            localRecord = initialRecord
+
             try {
-                newServerRegistry.registerServer(serverInfo)
-                NexusPlugin.logger.info("[Servers] Registered server '${serverInfo.name}' (${serverInfo.id}) as online")
+                newServerRegistry.registerOnline(initialRecord, heartbeatTtl)
+                NexusPlugin.logger.info("[Servers] Registered '${serverInfo.name}' (${serverInfo.id}) as HEALTHY")
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
                 NexusPlugin.logger.severe("[Servers] Failed to register server: ${e.message}")
             }
 
@@ -204,112 +214,26 @@ class ServersFeature : Feature(SERVERS), Listener {
                 try {
                     newPlayerRegistry.registerPlayer(player.uniqueId, player.name, serverInfo.id, heartbeatTtl)
                 } catch (e: Exception) {
+                    if (e is CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                    }
                     NexusPlugin.logger.warning("[Servers] Failed to resync player ${player.name}: ${e.message}")
                 }
             }
 
-            // Subscribe to registry events
-            registryEventJobs += scheduler.launch {
-                newServerRegistry.serverOnlineEvents.collect { event ->
-                    if (event.server.id != serverInfo.id) {
-                        NexusPlugin.logger.info("[Servers] Server '${event.server.name}' (${event.server.id}) came online")
-
-                        val message = miniMessage.deserialize(
-                            NexusPlugin.configuration.features.servers.serverOnlineMessage,
-                            Placeholder.parsed("server_name", event.server.name),
-                            Placeholder.unparsed("server_id", event.server.id)
-                        )
-
-                        NexusPlugin.server.sendMessage(message)
-                    }
-                }
-            }
-
-            registryEventJobs += scheduler.launch {
-                newServerRegistry.serverOfflineEvents.collect { event ->
-                    if (event.serverId != serverInfo.id) {
-                        NexusPlugin.logger.info("[Servers] Server '${event.serverId}' went offline")
-
-                        try {
-                            newPlayerRegistry.cleanupServerPlayers(event.serverId)
-                        } catch (e: Exception) {
-                            NexusPlugin.logger.warning("[Servers] Failed to cleanup players from ${event.serverId}: ${e.message}")
-                        }
-
-                        val message = miniMessage.deserialize(
-                            NexusPlugin.configuration.features.servers.serverOfflineMessage,
-                            Placeholder.parsed("server_name", event.serverId),
-                            Placeholder.unparsed("server_id", event.serverId)
-                        )
-
-                        NexusPlugin.server.sendMessage(message)
-                    }
-                }
-            }
-
-            registryEventJobs += scheduler.launch {
-                newPlayerRegistry.playerOfflineEvents.collect { event ->
-                    NexusPlugin.logger.info("[Servers] Player ${event.playerId} went offline from ${event.lastServerId}")
-
-                    val profile = NexusPlugin.profiles.get(UUID.fromString(event.playerId))
-                    val lastKnownName = profile?.attachmentOf<GeneralAttachment>()?.lastKnownName ?: return@collect
-
-                    NexusPlugin.server.sendMessage(
-                        ChatListener.eventMessage(
-                            NexusPlugin.configuration.features.chat.quitMessage,
-                            translatable("multiplayer.player.left", text(lastKnownName)),
-                            text(lastKnownName)
-                        )
-                    )
-                }
-            }
-
-            registryEventJobs += scheduler.launch {
-                newPlayerRegistry.playerOnlineEvents.collect { event ->
-                    NexusPlugin.logger.info("[Servers] Player ${event.player.username} came online on ${event.player.serverId}")
-
-                    NexusPlugin.server.sendMessage(
-                        ChatListener.eventMessage(
-                            NexusPlugin.configuration.features.chat.joinMessage,
-                            translatable("multiplayer.player.joined", text(event.player.username)),
-                            text(event.player.username)
-                        )
-                    )
-                }
-            }
-
-            registryEventJobs += scheduler.launch {
-                newPlayerRegistry.playerChangeServerEvents.collect { event ->
-                    NexusPlugin.logger.info("[Servers] Player ${event.playerId} transferred from ${event.fromServerId} to ${event.toServerId}")
-
-                    val playerName = async {
-                        NexusPlugin.profiles.get(UUID.fromString(event.playerId))
-                            ?.attachmentOf<GeneralAttachment>()?.lastKnownName ?: "unknown"
-                    }
-                    val from = async { event.fromServerId?.let { serverRegistry?.getServer(it)?.name } ?: "unknown" }
-                    val to = async { event.toServerId?.let { serverRegistry?.getServer(it)?.name } ?: "unknown" }
-
-                    val message = miniMessage.deserialize(
-                        NexusPlugin.configuration.features.servers.playerTransferredMessage,
-                        Placeholder.unparsed("player_name", playerName.await()),
-                        Placeholder.parsed("from_server_name", from.await()),
-                        Placeholder.unparsed("to_server_name", to.await())
-                    )
-
-                    NexusPlugin.server.sendMessage(message)
-                }
-            }
+            refreshSnapshots()
 
             networkState = NetworkState.ONLINE
+            monitor.start()
 
-            // Start heartbeat
-            val config = NexusPlugin.configuration.features.servers
-            startHeartbeat(config.heartbeatIntervalSeconds, config.heartbeatTimeoutSeconds)
-
-            // Bring up global chat
-            if (globalChat == null) {
+            if (NexusPlugin.configuration.features.servers.features.globalChat && globalChat == null) {
                 globalChat = GlobalChatHandler(this, redis)
             }
+
+            if (hasConnectedOnce) {
+                announcements.notifyTransportOnline()
+            }
+            hasConnectedOnce = true
 
             NexusPlugin.logger.info("[Servers] Network state: ONLINE")
         } finally {
@@ -317,65 +241,63 @@ class ServersFeature : Feature(SERVERS), Listener {
         }
     }
 
-    /**
-     * Transitions the feature to [NetworkState.DEGRADED].
-     * Stops the heartbeat and marks network features as unavailable.
-     * Does **not** unregister from Redis (the TTL will expire naturally).
-     */
-    private fun goDegraded() {
+    internal fun handleTransportFailure() {
+        goDegraded(notifyAdmins = true)
+    }
+
+    private fun goDegraded(notifyAdmins: Boolean) {
         if (!networkTransitionInProgress.compareAndSet(false, true)) return
         try {
             if (networkState == NetworkState.DEGRADED) return
             networkState = NetworkState.DEGRADED
 
-            heartbeatJob?.cancel()
-            heartbeatJob = null
-            cancelRegistryEventJobs()
+            if (notifyAdmins) {
+                announcementHandler?.notifyTransportDegraded()
+            }
+
+            healthMonitor?.dispose()
+            healthMonitor = null
+            announcementHandler?.dispose()
+            announcementHandler = null
+            globalChat?.dispose()
+            globalChat = null
 
             serverRegistry = null
             playerRegistry = null
 
-            globalChat?.dispose()
-            globalChat = null
-
-            NexusPlugin.logger.warning("[Servers] Network state: DEGRADED (Redis unreachable). Transfers disabled.")
+            NexusPlugin.logger.warning("[Servers] Network state: DEGRADED (Redis unreachable). Standalone mode active.")
         } finally {
             networkTransitionInProgress.set(false)
         }
     }
 
-    /**
-     * Cleanly shuts down the network – unregisters server and players from Redis.
-     * Only called on full feature disable when [NetworkState.ONLINE].
-     */
     private suspend fun shutdownNetwork() {
-        heartbeatJob?.cancel()
-        heartbeatJob = null
+        healthMonitor?.dispose()
+        healthMonitor = null
 
         val registry = serverRegistry ?: return
         val playerReg = playerRegistry ?: return
 
         try {
-            playerReg.cleanupServerPlayers(serverInfo.id)
-            registry.unregisterServer(serverInfo.id)
-            NexusPlugin.logger.info("[Servers] Unregistered server '${serverInfo.name}' (${serverInfo.id})")
+            val cleaned = playerReg.cleanupServerPlayers(serverInfo.id, crashed = false)
+            registry.unregisterGracefully(serverInfo.id, instanceId, cleaned)
+            NexusPlugin.logger.info("[Servers] Unregistered server '${serverInfo.name}' (${serverInfo.id}) gracefully")
         } catch (e: Exception) {
-            NexusPlugin.logger.severe("[Servers] Failed to unregister server: ${e.message}")
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
+            NexusPlugin.logger.severe("[Servers] Failed to unregister server cleanly: ${e.message}")
         }
     }
 
-    /**
-     * Retry loop used only until the first Redis controller is established.
-     * Runtime disconnect/reconnect is handled by Lettuce auto-reconnect + event bus.
-     */
     private suspend fun initialConnectLoop(reconnectIntervalSeconds: Long) = coroutineScope {
-        val conf = NexusPlugin.configuration.redis
+        (val host, val port, val password) = NexusPlugin.configuration.redis
         while (isActive && NexusPlugin.redis == null) {
             val redis = try {
                 RedisController(
-                    host = conf.host,
-                    port = conf.port,
-                    password = conf.password
+                    host = host,
+                    port = port,
+                    password = password
                 )
             } catch (_: Exception) {
                 delay(reconnectIntervalSeconds.seconds)
@@ -383,6 +305,7 @@ class ServersFeature : Feature(SERVERS), Listener {
             }
 
             if (!redis.isReachable()) {
+                redis.close()
                 delay(reconnectIntervalSeconds.seconds)
                 continue
             }
@@ -428,7 +351,7 @@ class ServersFeature : Feature(SERVERS), Listener {
                                     try {
                                         delay(CONNECTION_STATE_STABILIZATION_DELAY)
                                         if (!redis.isReachable()) {
-                                            goDegraded()
+                                            goDegraded(notifyAdmins = true)
                                         }
                                     } catch (_: CancellationException) {
                                         return@launch
@@ -439,105 +362,171 @@ class ServersFeature : Feature(SERVERS), Listener {
                     }
                     break
                 } catch (e: Exception) {
-                    NexusPlugin.logger.warning("[Servers] Redis connection event stream failed: ${e.message}")
+                    if (e is CancellationException) {
+                        ensureActive()
+                    }
+                    NexusPlugin.logger.warning("[Servers] Redis connection stream error: ${e.message}")
                     delay(1.seconds)
                 }
             }
         }
     }
 
-    private fun cancelRegistryEventJobs() {
-        registryEventJobs.forEach { it.cancel() }
-        registryEventJobs.clear()
+    // ── Snapshot cache management ────────────────────────────────────────────
+
+    internal fun updateLocalRecord(record: ServerRecord) {
+        localRecord = record
+        knownServersCache[record.info.id] = record
     }
 
-    // ── Heartbeat ─────────────────────────────────────────────────────────────
+    internal suspend fun refreshSnapshots() {
+        val srvReg = serverRegistry ?: return
+        val plyReg = playerRegistry ?: return
 
-    private fun startHeartbeat(intervalSeconds: Long, ttl: Long) {
-        heartbeatJob?.cancel()
-        heartbeatJob = scheduler.launch(Dispatchers.Default) {
-            while (isActive) {
-                delay(intervalSeconds.seconds)
-                val reg = serverRegistry ?: break
-                val playerReg = playerRegistry ?: break
-                try {
-                    val playerCount = NexusPlugin.server.onlinePlayers.size
-                    reg.updateHeartbeat(serverInfo.id, playerCount, ttl)
-                    val onlineIds = NexusPlugin.server.onlinePlayers.map { it.uniqueId }.toSet()
-                    playerReg.refreshServerPlayersTtl(serverInfo.id, ttl, onlineIds)
-                } catch (e: Exception) {
-                    NexusPlugin.logger.warning("[Servers] Heartbeat failed: ${e.message}. Transitioning to DEGRADED.")
-                    goDegraded()
-                    break
+        val servers = srvReg.getKnownServers()
+        val serverMap = servers.associateBy { it.info.id }
+        knownServersCache.keys.retainAll(serverMap.keys)
+        knownServersCache.putAll(serverMap)
+
+        val players = plyReg.getOnlinePlayers()
+        val playerMap = players.associateBy { it.id }
+        onlinePlayersCache.keys.retainAll(playerMap.keys)
+        onlinePlayersCache.putAll(playerMap)
+    }
+
+    internal fun applyServerEvent(event: ServerLifecycleEvent) {
+        when (event) {
+            is ServerLifecycleEvent.Online -> knownServersCache[event.record.info.id] = event.record
+            is ServerLifecycleEvent.Degraded -> knownServersCache[event.record.info.id] = event.record
+            is ServerLifecycleEvent.Recovered -> knownServersCache[event.record.info.id] = event.record
+            is ServerLifecycleEvent.Offline -> knownServersCache[event.record.info.id] = event.record
+            is ServerLifecycleEvent.Forgotten -> knownServersCache.remove(event.serverId)
+        }
+    }
+
+    internal fun applyPlayerEvent(event: PlayerNetworkEvent) {
+        when (event) {
+            is PlayerNetworkEvent.Joined -> onlinePlayersCache[event.player.id] = event.player
+            is PlayerNetworkEvent.Left -> {
+                safeUuid(event.playerId)?.let { onlinePlayersCache.remove(it) }
+            }
+            is PlayerNetworkEvent.Transferred -> {
+                safeUuid(event.playerId)?.let { uuid ->
+                    val existing = onlinePlayersCache[uuid]
+                    if (existing != null) {
+                        onlinePlayersCache[uuid] = existing.copy(serverId = event.toServerId, targetServerId = null)
+                    }
                 }
             }
         }
     }
 
-    // ── Public API ────────────────────────────────────────────────────────────
+    internal fun resolveServerDisplayName(serverId: String): String =
+        knownServersCache[serverId]?.info?.name ?: serverId
 
-    /**
-     * Transfer a player to the given server.
-     *
-     * Returns `false` (without transferring) when:
-     * - The network state is [NetworkState.DEGRADED].
-     * - The target server is not found or is offline.
-     *
-     * When successful, a signed [TransferToken] cookie is stored on the player before
-     * handing the connection off to the target via [Player.transfer].
-     *
-     * @param player The player to transfer.
-     * @param serverId The ID of the target server.
-     * @return `true` if the transfer was initiated, `false` otherwise.
-     */
-    suspend fun transferPlayer(player: Player, serverId: String): Boolean {
-        if (networkState == NetworkState.DEGRADED) return false
+    // ── Public API ───────────────────────────────────────────────────────────
 
-        val reg = serverRegistry ?: return false
-        val playerReg = playerRegistry ?: return false
+    suspend fun transferPlayer(player: Player, serverIdOrName: String): TransferResult {
+        if (networkState == NetworkState.DEGRADED) return TransferResult.NetworkDegraded
 
-        val targetServer = reg.getServer(serverId) ?: return false
+        val reg = serverRegistry ?: return TransferResult.NetworkDegraded
+        val playerReg = playerRegistry ?: return TransferResult.NetworkDegraded
 
-        // Mark transferring BEFORE storing the cookie so the quit handler doesn't remove the entry.
-        playerReg.markTransferring(player.uniqueId, heartbeatTtl)
+        val servers = reg.getKnownServers()
+        val target = servers.find {
+            it.info.id.equals(serverIdOrName, ignoreCase = true) ||
+                it.info.name.equals(serverIdOrName, ignoreCase = true)
+        } ?: return TransferResult.TargetNotFound
 
-        // Build and store the signed transfer token as a cookie.
+        if (target.info.id == serverInfo.id) return TransferResult.AlreadyOnServer(target)
+        if (target.status == ServerHealthStatus.OFFLINE) return TransferResult.TargetOffline(target)
+
+        val config = NexusPlugin.configuration.features.servers
+        val transferId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val tokenTtlMs = NexusPlugin.configuration.features.servers.tokenTtlSeconds * 1000L
+        val tokenTtlSeconds = config.transfer.tokenTtlSeconds.coerceAtLeast(3)
+
+        playerReg.markTransferring(
+            playerId = player.uniqueId,
+            targetServerId = target.info.id,
+            transferId = transferId,
+            tokenTtlSeconds = tokenTtlSeconds,
+            playerTtlSeconds = heartbeatTtl
+        )
+
         val token = TransferToken(
-            transferId = UUID.randomUUID().toString(),
+            transferId = transferId,
             playerId = player.uniqueId.toString(),
             fromServerId = serverInfo.id,
-            toServerId = targetServer.id,
+            toServerId = target.info.id,
             issuedAtMillis = now,
-            expiresAtMillis = now + tokenTtlMs
+            expiresAtMillis = now + tokenTtlSeconds * 1000L
         )
         val cookieBytes = tokenSigner.encode(token)
         player.storeCookie(transferCookieKey, cookieBytes)
+        player.transfer(target.info.host, target.info.port)
 
-        player.transfer(targetServer.host, targetServer.port)
-        return true
+        return TransferResult.Success(target)
     }
 
-    /**
-     * Get all online servers (requires [NetworkState.ONLINE]).
-     *
-     * @return Collection of online servers, or empty if in [NetworkState.DEGRADED] state.
-     */
-    suspend fun getOnlineServers(): Collection<ServerInfo> {
-        return serverRegistry?.getOnlineServers() ?: emptyList()
+    suspend fun evacuatePlayers(
+        targetServerId: String? = null,
+        waitForFlush: Boolean = false
+    ): EvacuationResult {
+        val online = NexusPlugin.server.onlinePlayers.toList()
+        if (online.isEmpty()) return EvacuationResult.NoPlayers
+
+        val reg = serverRegistry ?: return EvacuationResult.NoTargetAvailable
+        (val features, val transfer) = NexusPlugin.configuration.features.servers
+        val known = reg.getKnownServers().filter { (val info, val status) ->
+            info.id != serverInfo.id && status != ServerHealthStatus.OFFLINE
+        }
+
+        val target = if (!targetServerId.isNullOrBlank()) {
+            known.find {
+                it.info.id.equals(targetServerId, ignoreCase = true) ||
+                    it.info.name.equals(targetServerId, ignoreCase = true)
+            }
+        } else {
+            known.find { it.info.id.equals(features.fallbackServerId, ignoreCase = true) }
+                ?: known.filter { (val info, val status) -> status == ServerHealthStatus.HEALTHY && info.type == ServerType.LOBBY }
+                    .minByOrNull { it.metrics.playerCount }
+                ?: known.filter { it.status == ServerHealthStatus.HEALTHY }
+                    .minByOrNull { it.metrics.playerCount }
+                ?: known.minByOrNull { it.metrics.playerCount }
+        } ?: return EvacuationResult.NoTargetAvailable
+
+        var transferred = 0
+        for (player in online) {
+            if (transferPlayer(player, target.info.id) is TransferResult.Success) {
+                transferred++
+            }
+        }
+
+        if (waitForFlush && transferred > 0) {
+            delay(transfer.shutdownEvacuationDelayMillis.coerceIn(100L, 5000L).milliseconds)
+        }
+
+        return EvacuationResult.Evacuated(transferred, target)
     }
 
-    /**
-     * Get the server a player is currently on.
-     *
-     * @param playerId The UUID of the player.
-     * @return The server info, or null if not found or state is [NetworkState.DEGRADED].
-     */
-    suspend fun getPlayerServer(playerId: UUID): ServerInfo? {
-        val reg = playerRegistry ?: return null
-        val player = reg.getPlayer(playerId) ?: return null
-        val sId = player.serverId ?: return null
-        return serverRegistry?.getServer(sId)
+    suspend fun getKnownServers(): Collection<ServerRecord> {
+        return serverRegistry?.getKnownServers() ?: knownServersCache.values.toList()
+    }
+
+    suspend fun getOnlineServers(): Collection<ServerRecord> {
+        return getKnownServers().filter { it.status != ServerHealthStatus.OFFLINE }
+    }
+
+    fun getKnownServersSnapshot(): Collection<ServerRecord> = knownServersCache.values.toList()
+
+    fun getOnlinePlayersSnapshot(): Collection<PlayerInfo> = onlinePlayersCache.values.toList()
+
+    suspend fun getRedisLatencyMs(): Long? = NexusPlugin.redis?.pingLatencyMs()
+
+    private fun safeUuid(str: String): UUID? = try {
+        UUID.fromString(str)
+    } catch (_: Exception) {
+        null
     }
 }

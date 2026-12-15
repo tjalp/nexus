@@ -1,22 +1,18 @@
 package net.tjalp.nexus.redis
 
 import net.tjalp.nexus.chat.ChatMessageSignal
-import net.tjalp.nexus.player.PlayerChangeServerEvent
-import net.tjalp.nexus.player.PlayerOfflineEvent
-import net.tjalp.nexus.player.PlayerOnlineEvent
+import net.tjalp.nexus.player.PlayerNetworkEvent
 import net.tjalp.nexus.serializer.UUIDAsStringSerializer
-import net.tjalp.nexus.server.ServerHeartbeat
-import net.tjalp.nexus.server.ServerOfflineEvent
-import net.tjalp.nexus.server.ServerOnlineEvent
+import net.tjalp.nexus.server.ServerLifecycleEvent
 import java.util.*
 
 /**
- * Object containing predefined signal keys for various events in the application.
+ * Predefined signal keys for Redis pub/sub communication.
  */
 object Signals {
 
     /**
-     * Profile update signal key, used to indicate that a profile has been updated.
+     * Profile update signal key, used by both the plugin and backend.
      */
     val PROFILE_UPDATE = SignalKey(
         namespace = SignalNamespace("profile:update"),
@@ -25,61 +21,28 @@ object Signals {
     )
 
     /**
-     * Server online signal key, used to indicate that a server has come online.
+     * Network server lifecycle events (online, degraded, recovered, offline, forgotten).
      */
-    val SERVER_ONLINE = SignalKey(
-        namespace = SignalNamespace("server:online"),
-        type = ServerOnlineEvent::class,
-        serializer = ServerOnlineEvent.serializer()
+    val NETWORK_SERVER_EVENT = SignalKey(
+        namespace = SignalNamespace("network:server:event"),
+        type = ServerLifecycleEvent::class,
+        serializer = ServerLifecycleEvent.serializer()
     )
 
     /**
-     * Server offline signal key, used to indicate that a server has gone offline.
+     * Network player session events (joined, left, transferred).
      */
-    val SERVER_OFFLINE = SignalKey(
-        namespace = SignalNamespace("server:offline"),
-        type = ServerOfflineEvent::class,
-        serializer = ServerOfflineEvent.serializer()
+    val NETWORK_PLAYER_EVENT = SignalKey(
+        namespace = SignalNamespace("network:player:event"),
+        type = PlayerNetworkEvent::class,
+        serializer = PlayerNetworkEvent.serializer()
     )
 
     /**
-     * Server heartbeat signal key, used by servers to indicate they're still alive.
+     * Global cross-server chat messages.
      */
-    val SERVER_HEARTBEAT = SignalKey(
-        namespace = SignalNamespace("server:heartbeat"),
-        type = ServerHeartbeat::class,
-        serializer = ServerHeartbeat.serializer()
-    )
-
-    /**
-     * Player online signal key, used to indicate a player came online.
-     */
-    val PLAYER_ONLINE = SignalKey(
-        namespace = SignalNamespace("player:online"),
-        type = PlayerOnlineEvent::class,
-        serializer = PlayerOnlineEvent.serializer()
-    )
-
-    /**
-     * Player offline signal key, used to indicate a player went offline.
-     */
-    val PLAYER_OFFLINE = SignalKey(
-        namespace = SignalNamespace("player:offline"),
-        type = PlayerOfflineEvent::class,
-        serializer = PlayerOfflineEvent.serializer()
-    )
-
-    /**
-     * Player change server signal key, used to indicate a player changed servers.
-     */
-    val PLAYER_CHANGE_SERVER = SignalKey(
-        namespace = SignalNamespace("player:change-server"),
-        type = PlayerChangeServerEvent::class,
-        serializer = PlayerChangeServerEvent.serializer()
-    )
-
-    val CHAT_MESSAGE = SignalKey(
-        namespace = SignalNamespace("chat:message"),
+    val NETWORK_CHAT = SignalKey(
+        namespace = SignalNamespace("network:chat"),
         type = ChatMessageSignal::class,
         serializer = ChatMessageSignal.serializer()
     )

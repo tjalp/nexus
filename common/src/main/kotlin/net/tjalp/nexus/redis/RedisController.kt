@@ -7,12 +7,17 @@ import io.lettuce.core.api.coroutines
 import io.lettuce.core.api.coroutines.RedisCoroutinesCommands
 import io.lettuce.core.event.connection.ConnectedEvent
 import io.lettuce.core.event.connection.DisconnectedEvent
+import io.lettuce.core.pubsub.RedisPubSubAdapter
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.reactive.asFlow
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A controller for managing Redis connections and pub/sub operations.
@@ -22,33 +27,66 @@ import kotlinx.serialization.json.Json
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 class RedisController(
     uri: RedisURI
-) {
+) : AutoCloseable {
+
     enum class ConnectionState {
         CONNECTED,
         DISCONNECTED
     }
 
     /**
-     * A controller for managing Redis connections and pub/sub operations.
-     *
-     * @param host The Redis server host.
-     * @param port The Redis server port.
-     * @param password The optional password for authenticating with the Redis server.
+     * Creates a controller for the given Redis host, port, and optional password.
      */
     constructor(host: String, port: Int, password: String? = null) : this(
-        RedisURI.builder().withHost(host).withPort(port).withPassword(password).build()
+        RedisURI.builder()
+            .withHost(host)
+            .withPort(port)
+            .apply {
+                if (!password.isNullOrEmpty()) {
+                    withPassword(password.toCharArray())
+                }
+            }
+            .build()
     )
 
     /**
-     * A controller for managing Redis connections and pub/sub operations.
-     *
-     * @param uri The Redis URI string for connecting to the Redis server.
+     * Creates a controller from a Redis URI string.
      */
     constructor(uri: String) : this(RedisURI.create(uri))
 
+    private val json = Json {
+        ignoreUnknownKeys = true
+    }
+
     private val client: RedisClient = RedisClient.create(uri)
-    private val connection = client.connect()
-    private val pubSub = client.connectPubSub()
+    private val connection = try {
+        client.connect()
+    } catch (e: Exception) {
+        client.shutdown()
+        throw e
+    }
+    private val pubSub = try {
+        client.connectPubSub()
+    } catch (e: Exception) {
+        connection.close()
+        client.shutdown()
+        throw e
+    }
+
+    private val subscribedChannels = ConcurrentHashMap.newKeySet<String>()
+    private val pubSubMessages = MutableSharedFlow<Pair<String, String>>(
+        replay = 0,
+        extraBufferCapacity = 512,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
+    init {
+        pubSub.addListener(object : RedisPubSubAdapter<String, String>() {
+            override fun message(channel: String, message: String) {
+                pubSubMessages.tryEmit(channel to message)
+            }
+        })
+    }
 
     /**
      * The Redis commands interface for executing commands on the Redis server.
@@ -57,9 +95,6 @@ class RedisController(
 
     /**
      * A flow of Redis transport connection state transitions from Lettuce's event bus.
-     *
-     * This can be used to observe disconnect/reconnect events without replacing this controller
-     * instance, because Lettuce handles automatic reconnection internally.
      */
     fun connectionStates(): Flow<ConnectionState> {
         return client.resources.eventBus().get().asFlow().mapNotNull { event ->
@@ -75,27 +110,36 @@ class RedisController(
      * Returns whether Redis appears reachable from this controller at the moment.
      */
     suspend fun isReachable(): Boolean = try {
-        query.ping()?.equals("PONG", ignoreCase = true) == true
+        query.ping().equals("PONG", ignoreCase = true)
     } catch (_: Exception) {
         false
     }
 
     /**
+     * Measures round-trip ping latency to Redis in milliseconds, or returns null if unreachable.
+     */
+    suspend fun pingLatencyMs(): Long? = try {
+        val startNanos = System.nanoTime()
+        val pong = query.ping()
+        if (pong.equals("PONG", ignoreCase = true)) {
+            ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
+        } else {
+            null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
      * Publishes a message to a Redis channel corresponding to the given signal key.
-     *
-     * @param key The signal key representing the channel to publish to.
-     * @param message The signal message to publish.
      */
     suspend fun <T : Any> publish(key: SignalKey<T>, message: SignalMessage<T>) {
         val messageSerializer = SignalMessage.serializer(key.serializer)
-        query.publish(key.namespace.value, Json.encodeToString(messageSerializer, message))
+        query.publish(key.namespace.value, json.encodeToString(messageSerializer, message))
     }
 
     /**
      * Publishes a signal to a Redis channel corresponding to the given signal key.
-     *
-     * @param key The signal key representing the channel to publish to.
-     * @param signal The signal data to publish, which will be wrapped in a SignalMessage.
      */
     suspend fun <T : Any> publish(key: SignalKey<T>, signal: T) =
         publish(key, SignalMessage(signal))
@@ -103,36 +147,34 @@ class RedisController(
     /**
      * Subscribes to a Redis channel corresponding to the given signal key and returns a flow of
      * messages received on that channel.
-     *
-     * @param key The signal key representing the channel to subscribe to.
-     * @return A flow of messages of type T received on the subscribed channel.
      */
     fun <T : Any> subscribe(key: SignalKey<T>): Flow<T> {
-        pubSub.reactive().subscribe(key.namespace.value).subscribe()
-
+        val channel = key.namespace.value
         val messageSerializer = SignalMessage.serializer(key.serializer)
 
-        return pubSub.reactive().observeChannels().asFlow()
-            .filter { it.channel == key.namespace.value }
-            .map { Json.decodeFromString(messageSerializer, it.message).data }
+        return pubSubMessages
+            .onStart {
+                if (subscribedChannels.add(channel)) {
+                    try {
+                        pubSub.async().subscribe(channel).await()
+                    } catch (_: Exception) {
+                        subscribedChannels.remove(channel)
+                    }
+                }
+            }
+            .filter { it.first == channel }
+            .mapNotNull { (_, raw) ->
+                try {
+                    json.decodeFromString(messageSerializer, raw).data
+                } catch (_: Exception) {
+                    null
+                }
+            }
     }
 
-    /**
-     * Subscribe to Redis keyspace notifications for expired keys matching a pattern.
-     * This requires Redis to be configured with `notify-keyspace-events` containing "Ex" or "AE".
-     *
-     * @param pattern The key pattern to watch for expirations (e.g., "nexus:server:info:*")
-     * @return A flow of expired key names
-     */
-    fun subscribeToKeyExpirations(pattern: String): Flow<String> {
-        // Subscribe to keyevent notifications for expired events
-        // Pattern: __keyevent@{db}__:expired
-        val channel = "__keyevent@0__:expired"
-        pubSub.reactive().subscribe(channel).subscribe()
-
-        return pubSub.reactive().observeChannels().asFlow()
-            .filter { it.channel == channel }
-            .map { it.message } // The message is the expired key name
-            .filter { it.startsWith(pattern.substringBefore('*')) }
+    override fun close() {
+        try { pubSub.close() } catch (_: Exception) {}
+        try { connection.close() } catch (_: Exception) {}
+        try { client.shutdown() } catch (_: Exception) {}
     }
 }

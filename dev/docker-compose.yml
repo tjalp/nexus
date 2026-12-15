@@ -29,7 +29,7 @@ services:
       EULA: "TRUE"
       MEMORY: "2G"
       TYPE: "PAPER"
-      VERSION: "1.21.11"
+      VERSION: "26.4"
       USE_AIKAR_FLAGS: "true"
       TZ: "Europe/Amsterdam"
     volumes:
@@ -37,7 +37,7 @@ services:
       - ./plugins:/plugins
       - ./creative-server-data:/data
   postgres:
-    image: postgres:15
+    image: postgres:latest
     restart: unless-stopped
     ports:
       - "5432:5432"
@@ -46,9 +46,9 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: minecraft
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql
   redis:
-    image: redis:8
+    image: redis:latest
     restart: unless-stopped
     ports:
       - "6379:6379"

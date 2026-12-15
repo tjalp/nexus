@@ -222,17 +222,48 @@ data class ServersConfig(
     val host: String = "localhost",
     val port: Int = 25565,
     val maxPlayers: Int = -1,
+    val redisReconnectIntervalSeconds: Long = 10,
+    val features: ServerNetworkFeaturesConfig = ServerNetworkFeaturesConfig(),
+    val health: ServerHealthConfig = ServerHealthConfig(),
+    val transfer: ServerTransferConfig = ServerTransferConfig(),
+    val messages: ServerMessagesConfig = ServerMessagesConfig()
+)
+
+@ConfigSerializable
+data class ServerNetworkFeaturesConfig(
+    val globalChat: Boolean = true,
+    val globalJoinQuitMessages: Boolean = true,
+    val globalTransferMessages: Boolean = true,
+    val serverUpDownBroadcasts: Boolean = true,
+    val adminHealthAlerts: Boolean = true,
+    val syncServerListPing: Boolean = true,
+    val sessionLock: Boolean = true,
+    val evacuateOnShutdown: Boolean = false,
+    val fallbackServerId: String = "lobby"
+)
+
+@ConfigSerializable
+data class ServerHealthConfig(
     val heartbeatIntervalSeconds: Long = 5,
     val heartbeatTimeoutSeconds: Long = 20,
-    /** Shared HMAC-SHA256 secret used to sign transfer cookies. Must be identical across all servers. */
-    val transferCookieSecret: String = "change-me-in-config",
-    /** Lifetime of a transfer token in seconds (default 15 s). */
+    val watchdogIntervalSeconds: Long = 5,
+    val degradedTpsThreshold: Double = 17.0,
+    val degradedMsptThreshold: Double = 55.0
+)
+
+@ConfigSerializable
+data class ServerTransferConfig(
+    val cookieSecret: String = "change-me-in-config",
     val tokenTtlSeconds: Long = 15,
-    /** How often (in seconds) to retry the Redis connection while in DEGRADED mode. */
-    val redisReconnectIntervalSeconds: Long = 10,
-    val serverOnlineMessage: String = "<server_name> (<server_id>) came online",
-    val serverOfflineMessage: String = "<server_name> (<server_id>) went offline",
-    val playerTransferredMessage: String = "<player_name> went to <to_server_name>"
+    val singleUseTokens: Boolean = true,
+    val shutdownEvacuationDelayMillis: Long = 750
+)
+
+@ConfigSerializable
+data class ServerMessagesConfig(
+    val serverUpBroadcast: String = "<gray>[<gold>Network</gold>]</gray> <white><server_name></white> <green>is now online.</green>",
+    val serverDownBroadcast: String = "<gray>[<gold>Network</gold>]</gray> <white><server_name></white> <red>went offline.</red>",
+    val playerTransferredBroadcast: String = "<gray><player_name> moved to <white><to_server_name></white></gray>"
 )
 
 @ConfigSerializable

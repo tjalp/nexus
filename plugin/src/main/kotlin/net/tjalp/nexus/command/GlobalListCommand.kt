@@ -45,16 +45,18 @@ object GlobalListCommand {
         if (feature.networkState == NetworkState.DEGRADED) throw ERROR_DEGRADED_STATE.create()
 
         feature.scheduler.launch {
-            val servers = async { feature.serverRegistry?.getOnlineServers() }
-            val players = async { feature.playerRegistry?.getOnlinePlayers() }
-            val playersByServer =
-                players.await()?.groupBy { player -> servers.await()?.find { it.id == player.serverId } }
-                    ?: emptyMap()
-            val formatter = ListFormatter.getInstance(source.sender.getOrDefault(Identity.LOCALE, Locale.US))
-            val entries = playersByServer.map { map ->
-                val playerNames = map.value.map {
-                    val component = text(it.username, MONOCHROME_COLOR)
+            val serversDeferred = async { feature.getKnownServers() }
+            val playersDeferred = async { feature.playerRegistry?.getOnlinePlayers() ?: emptyList() }
 
+            val serversById = serversDeferred.await().associateBy { it.info.id }
+            val players = playersDeferred.await()
+            val playersByServer = players.groupBy { it.serverId ?: "unknown" }
+
+            val formatter = ListFormatter.getInstance(source.sender.getOrDefault(Identity.LOCALE, Locale.US))
+            val entries = playersByServer.map { (serverId, serverPlayers) ->
+                val serverInfo = serversById[serverId]?.info
+                val playerNames = serverPlayers.map {
+                    val component = text(it.username, MONOCHROME_COLOR)
                     mmStrict.serialize(component)
                 }
                 val formattedPlayers = formatter.format(playerNames)
@@ -65,9 +67,9 @@ object GlobalListCommand {
                     translatable(
                         "command.globallist.entry",
                         PRIMARY_COLOR,
-                        Argument.numeric("player_count", map.value.size),
-                        Argument.component("server_name", miniMessage.deserialize(map.key?.name ?: "Unknown")),
-                        Argument.string("server_id", map.key?.id ?: "unknown"),
+                        Argument.numeric("player_count", serverPlayers.size),
+                        Argument.component("server_name", miniMessage.deserialize(serverInfo?.name ?: serverId)),
+                        Argument.string("server_id", serverInfo?.id ?: serverId),
                         Argument.component("players", coloredPlayers)
                     )
                 )
@@ -77,7 +79,7 @@ object GlobalListCommand {
                 translatable(
                     "command.globallist.list",
                     PRIMARY_COLOR,
-                    Argument.numeric("player_count", players.await()?.size ?: 0),
+                    Argument.numeric("player_count", players.size)
                 ).appendNewline().append(join(JoinConfiguration.newlines(), entries))
             )
         }

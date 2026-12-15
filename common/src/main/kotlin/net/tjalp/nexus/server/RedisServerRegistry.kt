@@ -12,118 +12,203 @@ import net.tjalp.nexus.redis.RedisController
 import net.tjalp.nexus.redis.Signals
 
 /**
- * Redis-backed implementation of ServerRegistry
+ * Redis-backed implementation of [ServerRegistry].
  *
- * @param redis The Redis controller for pub/sub and data storage
- * @param scope Coroutine scope for launching async operations
+ * Uses two complementary structures:
+ * - `nexus:network:servers` (Hash): persistent known-server records so offline servers retain metadata and stay visible in admin overviews.
+ * - `nexus:network:server:alive:{id}` (String with TTL): ephemeral heartbeat lease used for crash detection without Redis keyspace notifications.
  */
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 class RedisServerRegistry(
     private val redis: RedisController,
-    private val scope: CoroutineScope
+    scope: CoroutineScope
 ) : ServerRegistry {
 
-    private val _serverOnlineEvents = MutableSharedFlow<ServerOnlineEvent>()
-    private val _serverOfflineEvents = MutableSharedFlow<ServerOfflineEvent>()
+    private val json = Json { ignoreUnknownKeys = true }
+    private val _serverEvents = MutableSharedFlow<ServerLifecycleEvent>(extraBufferCapacity = 64)
 
-    override val serverOnlineEvents: Flow<ServerOnlineEvent> = _serverOnlineEvents.asSharedFlow()
-    override val serverOfflineEvents: Flow<ServerOfflineEvent> = _serverOfflineEvents.asSharedFlow()
+    override val serverEvents: Flow<ServerLifecycleEvent> = _serverEvents.asSharedFlow()
 
     companion object {
-        private const val SERVER_INFO_PREFIX = "nexus:server:info:"
+        private const val SERVERS_HASH_KEY = "nexus:network:servers"
+        private const val ALIVE_KEY_PREFIX = "nexus:network:server:alive:"
+        private const val OFFLINE_LOCK_PREFIX = "nexus:network:lock:offline:"
     }
 
     init {
-        // Subscribe to server events
         scope.launch {
-            redis.subscribe(Signals.SERVER_ONLINE).collect { event ->
-                _serverOnlineEvents.emit(event)
-            }
-        }
-
-        scope.launch {
-            redis.subscribe(Signals.SERVER_OFFLINE).collect { event ->
-                _serverOfflineEvents.emit(event)
-            }
-        }
-
-        // Subscribe to keyspace notifications for server key expirations
-        // This detects when servers crash and their TTL expires
-        scope.launch {
-            redis.subscribeToKeyExpirations(SERVER_INFO_PREFIX).collect { expiredKey ->
-                val serverId = expiredKey.removePrefix(SERVER_INFO_PREFIX)
-
-                _serverOfflineEvents.emit(ServerOfflineEvent(serverId))
+            redis.subscribe(Signals.NETWORK_SERVER_EVENT).collect { event ->
+                _serverEvents.emit(event)
             }
         }
     }
 
-    override suspend fun getServer(serverId: String): ServerInfo? {
-        val json = redis.query.get(SERVER_INFO_PREFIX + serverId) ?: return null
-        return try {
-            Json.decodeFromString<ServerInfo>(json)
-        } catch (_: Exception) {
-            null
-        }
+    override suspend fun getServer(serverId: String): ServerRecord? {
+        val raw = redis.query.hget(SERVERS_HASH_KEY, serverId) ?: return null
+        return decodeRecord(raw)
     }
 
-    override suspend fun getOnlineServers(): Collection<ServerInfo> {
-        val servers = mutableListOf<ServerInfo>()
+    override suspend fun getKnownServers(): Collection<ServerRecord> {
+        val records = mutableListOf<ServerRecord>()
+        redis.query.hgetall(SERVERS_HASH_KEY).collect { entry ->
+            if (entry.hasValue()) {
+                decodeRecord(entry.value)?.let { records += it }
+            }
+        }
+        return records
+    }
 
-        // Use KEYS to get all server info keys
-        // Note: KEYS is blocking, but acceptable for small numbers of servers
-        // For large-scale production, consider implementing cursor-based SCAN
-        redis.query.keys(SERVER_INFO_PREFIX + "*").collect { key ->
-            val json = redis.query.get(key)
-            if (json != null) {
-                try {
-                    servers += Json.decodeFromString<ServerInfo>(json)
-                } catch (_: Exception) {
-                    // Ignore invalid JSON
+    override suspend fun getOnlineServers(): Collection<ServerRecord> =
+        getKnownServers().filter { it.status != ServerHealthStatus.OFFLINE }
+
+    override suspend fun getHealthyServers(): Collection<ServerRecord> =
+        getKnownServers().filter { it.status == ServerHealthStatus.HEALTHY }
+
+    override suspend fun getServersByType(type: ServerType): Collection<ServerRecord> =
+        getOnlineServers().filter { it.info.type == type }
+
+    override suspend fun registerOnline(record: ServerRecord, ttlSeconds: Long) {
+        val previous = getServer(record.info.id)
+        val restarted = previous != null &&
+            previous.status != ServerHealthStatus.OFFLINE &&
+            previous.instanceId != record.instanceId
+
+        val encoded = json.encodeToString(ServerRecord.serializer(), record)
+        redis.query.hset(SERVERS_HASH_KEY, record.info.id, encoded)
+        redis.query.set(ALIVE_KEY_PREFIX + record.info.id, record.instanceId, SetArgs.Builder.ex(ttlSeconds))
+
+        redis.publish(
+            Signals.NETWORK_SERVER_EVENT,
+            ServerLifecycleEvent.Online(record = record, restarted = restarted)
+        )
+    }
+
+    override suspend fun updateHeartbeat(record: ServerRecord, ttlSeconds: Long) {
+        val previous = getServer(record.info.id)
+        val encoded = json.encodeToString(ServerRecord.serializer(), record)
+
+        redis.query.hset(SERVERS_HASH_KEY, record.info.id, encoded)
+        redis.query.set(ALIVE_KEY_PREFIX + record.info.id, record.instanceId, SetArgs.Builder.ex(ttlSeconds))
+
+        if (previous != null && previous.instanceId == record.instanceId && previous.status != record.status) {
+            when (record.status) {
+                ServerHealthStatus.UNHEALTHY -> redis.publish(
+                    Signals.NETWORK_SERVER_EVENT,
+                    ServerLifecycleEvent.Degraded(record, record.healthReason ?: "Degraded performance")
+                )
+
+                ServerHealthStatus.HEALTHY -> if (previous.status == ServerHealthStatus.UNHEALTHY) {
+                    redis.publish(
+                        Signals.NETWORK_SERVER_EVENT,
+                        ServerLifecycleEvent.Recovered(record)
+                    )
                 }
+
+                ServerHealthStatus.OFFLINE -> Unit
             }
-        }
-
-        return servers
-    }
-
-    override suspend fun getServersByType(type: ServerType): Collection<ServerInfo> {
-        return getOnlineServers().filter { it.type == type }
-    }
-
-    override suspend fun registerServer(server: ServerInfo) {
-        val json = Json.encodeToString(server)
-
-        // Store server info with 60 second TTL - will expire if heartbeat stops
-        redis.query.set(SERVER_INFO_PREFIX + server.id, json, SetArgs.Builder.ex(60))
-
-        redis.publish(Signals.SERVER_ONLINE, ServerOnlineEvent(server))
-    }
-
-    override suspend fun unregisterServer(serverId: String) {
-        val server = getServer(serverId)
-        if (server != null) {
-            // Delete server info key immediately
-            redis.query.del(SERVER_INFO_PREFIX + serverId)
-
-            // Publish offline event – player cleanup is handled by
-            // whoever listens to SERVER_OFFLINE (via PlayerRegistry.cleanupServerPlayers)
-            redis.publish(Signals.SERVER_OFFLINE, ServerOfflineEvent(serverId))
+        } else if (previous == null || previous.status == ServerHealthStatus.OFFLINE) {
+            redis.publish(
+                Signals.NETWORK_SERVER_EVENT,
+                ServerLifecycleEvent.Online(record = record, restarted = false)
+            )
         }
     }
 
-    override suspend fun updateHeartbeat(serverId: String, playerCount: Int, ttl: Long) {
-        val server = getServer(serverId) ?: return
-        val json = Json.encodeToString(server)
+    override suspend fun unregisterGracefully(serverId: String, instanceId: String, cleanedUpPlayers: Int) {
+        val current = getServer(serverId) ?: return
+        if (current.instanceId != instanceId) return
 
-        // Refresh server info with TTL
-        // If server stops sending heartbeats, this key will expire and server will be automatically removed
-        redis.query.set(SERVER_INFO_PREFIX + serverId, json, SetArgs.Builder.ex(ttl))
+        val now = System.currentTimeMillis()
+        val offlineRecord = current.copy(
+            status = ServerHealthStatus.OFFLINE,
+            offlineReason = OfflineReason.GRACEFUL,
+            healthReason = null,
+            metrics = current.metrics.copy(playerCount = 0),
+            statusChangedAtMillis = now
+        )
 
-        redis.publish(Signals.SERVER_HEARTBEAT, ServerHeartbeat(serverId, playerCount))
+        redis.query.hset(SERVERS_HASH_KEY, serverId, json.encodeToString(ServerRecord.serializer(), offlineRecord))
+        redis.query.del(ALIVE_KEY_PREFIX + serverId)
+
+        if (current.status != ServerHealthStatus.OFFLINE) {
+            redis.publish(
+                Signals.NETWORK_SERVER_EVENT,
+                ServerLifecycleEvent.Offline(
+                    record = offlineRecord,
+                    reason = OfflineReason.GRACEFUL,
+                    cleanedUpPlayers = cleanedUpPlayers
+                )
+            )
+        }
+    }
+
+    override suspend fun reconcileTimedOutServers(
+        cleanupPlayers: suspend (String) -> Int
+    ): List<ServerLifecycleEvent.Offline> {
+        val events = mutableListOf<ServerLifecycleEvent.Offline>()
+        val known = getKnownServers()
+
+        for (candidate in known) {
+            if (candidate.status == ServerHealthStatus.OFFLINE) continue
+
+            val aliveExists = (redis.query.exists(ALIVE_KEY_PREFIX + candidate.info.id) ?: 0L) > 0L
+            if (aliveExists) continue
+
+            val lockKey = OFFLINE_LOCK_PREFIX + candidate.info.id + ":" + candidate.instanceId
+            val lockResult = redis.query.set(lockKey, "1", SetArgs.Builder.nx().ex(30))
+            if (lockResult != "OK") continue
+
+            // Re-read after acquiring lock to ensure no concurrent heartbeat or shutdown beat us.
+            val latest = getServer(candidate.info.id) ?: continue
+            if (latest.status == ServerHealthStatus.OFFLINE || latest.instanceId != candidate.instanceId) continue
+            val recheckAlive = (redis.query.exists(ALIVE_KEY_PREFIX + candidate.info.id) ?: 0L) > 0L
+            if (recheckAlive) continue
+
+            val cleanedPlayers = try {
+                cleanupPlayers(candidate.info.id)
+            } catch (_: Exception) {
+                0
+            }
+
+            val now = System.currentTimeMillis()
+            val offlineRecord = latest.copy(
+                status = ServerHealthStatus.OFFLINE,
+                offlineReason = OfflineReason.TIMEOUT,
+                healthReason = "Heartbeat timeout",
+                metrics = latest.metrics.copy(playerCount = 0),
+                statusChangedAtMillis = now
+            )
+
+            redis.query.hset(
+                SERVERS_HASH_KEY,
+                candidate.info.id,
+                json.encodeToString(ServerRecord.serializer(), offlineRecord)
+            )
+
+            val event = ServerLifecycleEvent.Offline(
+                record = offlineRecord,
+                reason = OfflineReason.TIMEOUT,
+                cleanedUpPlayers = cleanedPlayers
+            )
+            redis.publish(Signals.NETWORK_SERVER_EVENT, event)
+            events += event
+        }
+
+        return events
+    }
+
+    override suspend fun forgetServer(serverId: String): Boolean {
+        val deleted = (redis.query.hdel(SERVERS_HASH_KEY, serverId) ?: 0L) > 0L
+        redis.query.del(ALIVE_KEY_PREFIX + serverId)
+        if (deleted) {
+            redis.publish(Signals.NETWORK_SERVER_EVENT, ServerLifecycleEvent.Forgotten(serverId))
+        }
+        return deleted
+    }
+
+    private fun decodeRecord(raw: String): ServerRecord? = try {
+        json.decodeFromString(ServerRecord.serializer(), raw)
+    } catch (_: Exception) {
+        null
     }
 }
-
-
-
-

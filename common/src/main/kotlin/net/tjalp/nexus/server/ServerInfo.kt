@@ -3,7 +3,7 @@ package net.tjalp.nexus.server
 import kotlinx.serialization.Serializable
 
 /**
- * Represents the type of Minecraft server
+ * Represents the type of Minecraft server.
  */
 @Serializable
 enum class ServerType {
@@ -15,14 +15,32 @@ enum class ServerType {
 }
 
 /**
- * Information about a Minecraft server in the network
- *
- * @property id Unique identifier for this server
- * @property name Display name of the server
- * @property type The type of server (creative, survival, etc.)
- * @property host Hostname or IP address
- * @property port Server port
- * @property maxPlayers Maximum number of players allowed
+ * Operational health status of a server in the network.
+ */
+@Serializable
+enum class ServerHealthStatus {
+    /** Server is sending timely heartbeats with healthy TPS/MSPT. */
+    HEALTHY,
+
+    /** Server is sending heartbeats, but performance metrics are degraded. */
+    UNHEALTHY,
+
+    /** Server shut down gracefully or stopped sending heartbeats. */
+    OFFLINE
+}
+
+/**
+ * Reason why a server transitioned to [ServerHealthStatus.OFFLINE].
+ */
+@Serializable
+enum class OfflineReason {
+    GRACEFUL,
+    TIMEOUT,
+    UNKNOWN
+}
+
+/**
+ * Identifying metadata for a Minecraft server.
  */
 @Serializable
 data class ServerInfo(
@@ -35,58 +53,64 @@ data class ServerInfo(
 )
 
 /**
- * Event indicating a server has come online
- *
- * @property server The server that came online
+ * Runtime performance and population metrics reported by a server.
  */
 @Serializable
-data class ServerOnlineEvent(
-    val server: ServerInfo
+data class ServerMetrics(
+    val playerCount: Int = 0,
+    val maxPlayers: Int = -1,
+    val tps1m: Double = 20.0,
+    val mspt: Double = 0.0,
+    val startedAtMillis: Long = 0L,
+    val lastHeartbeatMillis: Long = 0L
 )
 
 /**
- * Event indicating a server has gone offline
- *
- * @property serverId The ID of the server that went offline
+ * Authoritative persisted snapshot of a known server in the network.
  */
 @Serializable
-data class ServerOfflineEvent(
-    val serverId: String
+data class ServerRecord(
+    val info: ServerInfo,
+    val instanceId: String,
+    val status: ServerHealthStatus,
+    val metrics: ServerMetrics,
+    val healthReason: String? = null,
+    val offlineReason: OfflineReason? = null,
+    val statusChangedAtMillis: Long
 )
 
 /**
- * Heartbeat signal sent by servers to indicate they're still alive
- *
- * @property serverId The ID of the server sending the heartbeat
- * @property playerCount Current number of players on the server
+ * Lifecycle events published across the network when server health or registration changes.
  */
 @Serializable
-data class ServerHeartbeat(
-    val serverId: String,
-    val playerCount: Int
-)
+sealed interface ServerLifecycleEvent {
 
-/**
- * Event indicating a player joined a server
- *
- * @property playerId The UUID of the player as a string
- * @property serverId The ID of the server the player joined
- */
-@Serializable
-data class PlayerJoinServerEvent(
-    val playerId: String,
-    val serverId: String
-)
+    @Serializable
+    data class Online(
+        val record: ServerRecord,
+        val restarted: Boolean = false
+    ) : ServerLifecycleEvent
 
-/**
- * Event indicating a player left a server
- *
- * @property playerId The UUID of the player as a string
- * @property serverId The ID of the server the player left
- */
-@Serializable
-data class PlayerLeaveServerEvent(
-    val playerId: String,
-    val serverId: String
-)
+    @Serializable
+    data class Degraded(
+        val record: ServerRecord,
+        val reason: String
+    ) : ServerLifecycleEvent
 
+    @Serializable
+    data class Recovered(
+        val record: ServerRecord
+    ) : ServerLifecycleEvent
+
+    @Serializable
+    data class Offline(
+        val record: ServerRecord,
+        val reason: OfflineReason,
+        val cleanedUpPlayers: Int = 0
+    ) : ServerLifecycleEvent
+
+    @Serializable
+    data class Forgotten(
+        val serverId: String
+    ) : ServerLifecycleEvent
+}
