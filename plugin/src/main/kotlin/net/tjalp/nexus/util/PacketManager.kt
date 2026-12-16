@@ -1,5 +1,6 @@
 package net.tjalp.nexus.util
 
+import io.netty.channel.Channel
 import io.netty.channel.ChannelDuplexHandler
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.ChannelPromise
@@ -17,7 +18,13 @@ import org.bukkit.event.player.PlayerJoinEvent
 import org.spongepowered.configurate.reactive.Disposable
 import kotlin.reflect.KClass
 
+data class PacketContext(
+    val player: Player?,
+    val channel: Channel?
+)
+
 typealias PacketListener<T> = (T, Player?) -> PacketAction
+typealias ContextPacketListener<T> = (T, PacketContext) -> PacketAction
 
 /**
  * Action to take on a packet
@@ -56,6 +63,19 @@ object PacketManager {
      * @return A disposable to remove the listener
      */
     fun <T : Packet<*>> addPacketListener(packet: KClass<T>, callback: PacketListener<T>): Disposable {
+        return addPacketListener(packet) { pkt, context: PacketContext -> callback(pkt, context.player) }
+    }
+
+    /**
+     * Add a packet listener with full connection context
+     *
+     * @param packet The packet class to add
+     * @param callback The callback receiving the packet and [PacketContext]
+     *
+     * @return A disposable to remove the listener
+     */
+    @JvmName("addPacketListenerWithContext")
+    fun <T : Packet<*>> addPacketListener(packet: KClass<T>, callback: ContextPacketListener<T>): Disposable {
         listeners.put(packet, callback)
 
         return Disposable {
@@ -98,9 +118,10 @@ object PacketManager {
 //            ClientboundBundlePacket::class
 //        )
 
-        private fun intercept(msg: Packet<*>): InterceptResponse {
+        private fun intercept(msg: Packet<*>, channel: Channel?): InterceptResponse {
             var cancel = false
             var packet = msg
+            val context = PacketContext(player, channel)
 
 //            NexusPlugin.scheduler.launch {
 //                if (msg::class in mutedPackets || msg::class.allSuperclasses.any { it in mutedPackets }) return@launch
@@ -115,9 +136,9 @@ object PacketManager {
 //            }
 
             for (listener in listeners[msg::class]) {
-                listener as PacketListener<Packet<*>>
+                listener as ContextPacketListener<Packet<*>>
 
-                when (val result = listener(msg, player)) {
+                when (val result = listener(msg, context)) {
                     PacketAction.Cancel -> {
                         cancel = true
                     }
@@ -134,7 +155,7 @@ object PacketManager {
         override fun channelRead(ctx: ChannelHandlerContext?, msg: Any?) {
             if (msg !is Packet<*>) return super.channelRead(ctx, msg)
 
-            val (cancel, packet) = intercept(msg)
+            val (cancel, packet) = intercept(msg, ctx?.channel())
 
             if (!cancel) super.channelRead(ctx, packet)
         }
@@ -142,7 +163,7 @@ object PacketManager {
         override fun write(ctx: ChannelHandlerContext?, msg: Any?, promise: ChannelPromise?) {
             if (msg !is Packet<*>) return super.write(ctx, msg, promise)
 
-            val (cancel, packet) = intercept(msg)
+            val (cancel, packet) = intercept(msg, ctx?.channel())
 
             if (!cancel) super.write(ctx, packet, promise)
         }

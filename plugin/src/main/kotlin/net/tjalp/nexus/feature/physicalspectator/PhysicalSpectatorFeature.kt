@@ -29,7 +29,7 @@ class PhysicalSpectatorFeature : Feature(PHYSICAL_SPECTATOR) {
         listener = PhysicalSpectatorListener(this).also { it.register() }
         packetListener = PacketManager.addPacketListener(
             ClientboundPlayerInfoUpdatePacket::class
-        ) { packet, player ->
+        ) { packet, player: Player? ->
             val actions = packet.actions()
             val entries = packet.entries()
 

@@ -1,6 +1,13 @@
 package net.tjalp.nexus.feature.servers
 
+import io.netty.channel.Channel
+import io.netty.util.concurrent.ScheduledFuture
 import kotlinx.coroutines.*
+import net.minecraft.network.protocol.cookie.ClientboundCookieRequestPacket
+import net.minecraft.network.protocol.cookie.ServerboundCookieResponsePacket
+import net.minecraft.network.protocol.login.ClientboundKeyPacket
+import net.minecraft.resources.Identifier
+import net.minecraft.server.network.ServerLoginPacketListenerImpl
 import net.tjalp.nexus.Feature
 import net.tjalp.nexus.NexusPlugin
 import net.tjalp.nexus.feature.FeatureKeys.SERVERS
@@ -12,15 +19,21 @@ import net.tjalp.nexus.redis.RedisController
 import net.tjalp.nexus.server.*
 import net.tjalp.nexus.transfer.TransferToken
 import net.tjalp.nexus.transfer.TransferTokenSigner
+import net.tjalp.nexus.util.PacketAction
+import net.tjalp.nexus.util.PacketContext
 import net.tjalp.nexus.util.register
 import net.tjalp.nexus.util.unregister
 import org.bukkit.NamespacedKey
+import org.bukkit.craftbukkit.util.CraftNamespacedKey
 import org.bukkit.entity.Player
+import org.spongepowered.configurate.reactive.Disposable
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import net.minecraft.network.Connection as MinecraftConnection
 
 /**
  * Coordinates independent server networking, health monitoring, global chat,
@@ -60,6 +73,8 @@ class ServersFeature : Feature(SERVERS) {
     lateinit var transferCookieKey: NamespacedKey
         private set
 
+    private lateinit var transferCookieIdentifier: Identifier
+
     val instanceId: String = UUID.randomUUID().toString()
     var heartbeatTtl: Long = 20
         private set
@@ -83,9 +98,12 @@ class ServersFeature : Feature(SERVERS) {
     private var announcementHandler: NetworkAnnouncementHandler? = null
     private var globalChat: GlobalChatHandler? = null
     private lateinit var listener: ServersListener
+    private var packetListeners: List<Disposable> = emptyList()
+    private val pendingLoginKeys = ConcurrentHashMap<Channel, PendingLoginKey>()
 
     companion object {
         private val CONNECTION_STATE_STABILIZATION_DELAY = 1.seconds
+        private const val COOKIE_RESPONSE_TIMEOUT_SECONDS = 2L
     }
 
     override fun onEnable() {
@@ -117,8 +135,35 @@ class ServersFeature : Feature(SERVERS) {
         heartbeatTtl = config.health.heartbeatTimeoutSeconds.coerceAtLeast(5)
         tokenSigner = TransferTokenSigner(config.transfer.cookieSecret)
         transferCookieKey = NamespacedKey(NexusPlugin, "transfer_token")
+        transferCookieIdentifier = CraftNamespacedKey.toMinecraft(transferCookieKey)
 
         listener = ServersListener(this).also { it.register() }
+
+        // Edit the services field to use our custom session service.
+        // This is required to allow for quick server transfers
+        // TODO figure this out lol
+//        val servicesField = MinecraftServer::class.java.getDeclaredField("services").apply { isAccessible = true }
+//        val discoveryServiceField = MinecraftServicesSessionService::class.java.getDeclaredField("discoveryService").apply { isAccessible = true }
+//        val services = servicesField.get(MinecraftServer.getServer()) as Services
+//        val discoveryService = discoveryServiceField.get(services.sessionService) as PaperServicesDiscoveryService
+//        val newServices = Services(
+//            NexusMinecraftSessionService(discoveryService),
+//            services.servicesKeySet,
+//            services.profileRepository,
+//            services.nameToIdCache,
+//            services.profileResolver,
+//            services.paper
+//        )
+//        servicesField.set(MinecraftServer.getServer(), newServices)
+//
+//        packetListeners = listOf(
+//            PacketManager.addPacketListener(ClientboundKeyPacket::class) { packet, context: PacketContext ->
+//                interceptClientboundKeyPacket(packet, context)
+//            },
+//            PacketManager.addPacketListener(ServerboundCookieResponsePacket::class) { packet, context: PacketContext ->
+//                interceptCookieResponse(packet, context)
+//            }
+//        )
 
         val currentRedis = NexusPlugin.redis
         if (currentRedis != null) {
@@ -148,6 +193,9 @@ class ServersFeature : Feature(SERVERS) {
     }
 
     override fun onDisposed() {
+        packetListeners.forEach(Disposable::dispose)
+        packetListeners = emptyList()
+        releasePendingLoginKeys()
         listener.unregister()
 
         initialConnectJob?.cancel()
@@ -173,6 +221,96 @@ class ServersFeature : Feature(SERVERS) {
         }
 
         goDegraded(notifyAdmins = false)
+    }
+
+    private fun interceptClientboundKeyPacket(
+        packet: ClientboundKeyPacket,
+        context: PacketContext
+    ): PacketAction {
+        val channel = context.channel ?: return PacketAction.Continue
+        val pending = pendingLoginKeys[channel]
+
+        if (pending != null) {
+            val cookieValid = pending.cookieValid ?: return PacketAction.Cancel
+            if (!pendingLoginKeys.remove(channel, pending)) return PacketAction.Cancel
+
+            pending.timeoutTask?.cancel(false)
+            return if (cookieValid) {
+                PacketAction.Replace(
+                    ClientboundKeyPacket(
+                        packet.salt(),
+                        packet.serverId(),
+                        packet.serverKey(),
+                        false
+                    )
+                )
+            } else {
+                PacketAction.Continue
+            }
+        }
+
+        val connection = channel.pipeline().get("packet_handler") as? MinecraftConnection
+            ?: return PacketAction.Continue
+        val login = connection.packetListener as? ServerLoginPacketListenerImpl
+            ?: return PacketAction.Continue
+        val playerId = login.requestedUuid ?: return PacketAction.Continue
+        val state = PendingLoginKey(packet, playerId, connection)
+
+        if (pendingLoginKeys.putIfAbsent(channel, state) != null) return PacketAction.Cancel
+
+        channel.closeFuture().addListener {
+            pendingLoginKeys.remove(channel, state)
+            state.timeoutTask?.cancel(false)
+        }
+        state.timeoutTask = channel.eventLoop().schedule({
+            if (pendingLoginKeys[channel] === state && state.cookieValid == null) {
+                state.cookieValid = false
+                state.connection.send(state.keyPacket)
+            }
+        }, COOKIE_RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+        connection.send(ClientboundCookieRequestPacket(transferCookieIdentifier))
+        return PacketAction.Cancel
+    }
+
+    private fun interceptCookieResponse(
+        packet: ServerboundCookieResponsePacket,
+        context: PacketContext
+    ): PacketAction {
+        val channel = context.channel ?: return PacketAction.Continue
+        if (packet.key() != transferCookieIdentifier) return PacketAction.Continue
+
+        val pending = pendingLoginKeys[channel] ?: return PacketAction.Continue
+        if (pending.cookieValid != null) return PacketAction.Continue
+
+        pending.cookieValid = tokenSigner.decode(
+            cookieBytes = packet.payload(),
+            expectedPlayerId = pending.playerId.toString(),
+            expectedToServerId = serverInfo.id
+        ) != null
+        pending.connection.send(pending.keyPacket)
+        return PacketAction.Cancel
+    }
+
+    private fun releasePendingLoginKeys() {
+        for ([channel, pending] in pendingLoginKeys.entries) {
+            if (!pendingLoginKeys.remove(channel, pending)) continue
+
+            pending.timeoutTask?.cancel(false)
+            if (channel.isActive) pending.connection.send(pending.keyPacket)
+        }
+    }
+
+    private class PendingLoginKey(
+        val keyPacket: ClientboundKeyPacket,
+        val playerId: UUID,
+        val connection: MinecraftConnection
+    ) {
+        @Volatile
+        var cookieValid: Boolean? = null
+
+        @Volatile
+        var timeoutTask: ScheduledFuture<*>? = null
     }
 
     // ── Network lifecycle ────────────────────────────────────────────────────
